@@ -88,6 +88,7 @@ class GlobalShortcutService {
         let frontmostApp = NSWorkspace.shared.frontmostApplication
         let sourceID = frontmostApp?.bundleIdentifier
         let sourceName = frontmostApp?.localizedName
+        let sourceWindowTitle = WindowTitleCaptureService.shared.title(for: frontmostApp?.processIdentifier)
         var newItem: ClipboardItem?
         
         // Prioritize file URLs, then fall back to strings.
@@ -124,7 +125,7 @@ class GlobalShortcutService {
                                 let itemID = UUID()
                                 physicalFileName = settingsStore.saveFilePhysically(fileData, originalURL: fileURL, for: itemID)
                                 // Create item with the predetermined ID
-                                newItem = ClipboardItem(id: itemID, content: .fileURL(fileURL), sourceAppBundleIdentifier: sourceID, sourceAppName: sourceName, attachmentData: nil, isSymlinked: false, physicalFileName: physicalFileName)
+                                newItem = ClipboardItem(id: itemID, content: .fileURL(fileURL), sourceAppBundleIdentifier: sourceID, sourceAppName: sourceName, sourceWindowTitle: sourceWindowTitle, attachmentData: nil, isSymlinked: false, physicalFileName: physicalFileName)
                             } else {
                                 // Save as base64 in JSON
                                 attachmentData = fileData
@@ -139,11 +140,11 @@ class GlobalShortcutService {
             
             // Create item if not already created above
             if newItem == nil {
-                newItem = ClipboardItem(content: .fileURL(fileURL), sourceAppBundleIdentifier: sourceID, sourceAppName: sourceName, attachmentData: attachmentData, isSymlinked: isSymlinked, physicalFileName: physicalFileName)
+                newItem = ClipboardItem(content: .fileURL(fileURL), sourceAppBundleIdentifier: sourceID, sourceAppName: sourceName, sourceWindowTitle: sourceWindowTitle, attachmentData: attachmentData, isSymlinked: isSymlinked, physicalFileName: physicalFileName)
             }
             
         } else if let copiedString = pasteboard.string(forType: .string), !copiedString.isEmpty {
-            newItem = ClipboardItem(content: .text(copiedString), sourceAppBundleIdentifier: sourceID, sourceAppName: sourceName)
+            newItem = ClipboardItem(content: .text(copiedString), sourceAppBundleIdentifier: sourceID, sourceAppName: sourceName, sourceWindowTitle: sourceWindowTitle)
         }
         
         // Add item to history store on main thread

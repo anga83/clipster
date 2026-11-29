@@ -26,7 +26,7 @@ class DatabaseManager: @unchecked Sendable {
     }
     
     // Database schema version for future migrations
-    private let currentSchemaVersion = 2
+    private let currentSchemaVersion = 3
     
     init() {
         debugLogger.logFunctionEntry()
@@ -278,6 +278,7 @@ class DatabaseManager: @unchecked Sendable {
             timestamp REAL NOT NULL,
             source_app_bundle_id TEXT,
             source_app_name TEXT,
+            source_window_title TEXT,
             is_pinned INTEGER NOT NULL DEFAULT 0,
             attachment_data BLOB,
             attachment_filename TEXT,
@@ -292,6 +293,7 @@ class DatabaseManager: @unchecked Sendable {
         
         executeSQL(createTableSQL, errorMessage: "Failed to create clipboard_history table")
         ensureColumn("formatted_content", in: "clipboard_history", definition: "BLOB")
+        ensureColumn("source_window_title", in: "clipboard_history", definition: "TEXT")
         
         // Create indices for better performance
         executeSQL("CREATE INDEX IF NOT EXISTS idx_timestamp ON clipboard_history(timestamp DESC);", 
@@ -313,6 +315,7 @@ class DatabaseManager: @unchecked Sendable {
             deleted_timestamp REAL NOT NULL DEFAULT (julianday('now')),
             source_app_bundle_id TEXT,
             source_app_name TEXT,
+            source_window_title TEXT,
             was_pinned INTEGER NOT NULL DEFAULT 0,
             attachment_data BLOB,
             attachment_filename TEXT,
@@ -327,6 +330,7 @@ class DatabaseManager: @unchecked Sendable {
         
         executeSQL(createTableSQL, errorMessage: "Failed to create recently_deleted table")
         ensureColumn("formatted_content", in: "recently_deleted", definition: "BLOB")
+        ensureColumn("source_window_title", in: "recently_deleted", definition: "TEXT")
         
         // Create indices
         executeSQL("CREATE INDEX IF NOT EXISTS idx_deleted_timestamp ON recently_deleted(deleted_timestamp DESC);", 
@@ -479,8 +483,8 @@ class DatabaseManager: @unchecked Sendable {
         let insertSQL = """
         INSERT OR REPLACE INTO clipboard_history 
         (id, content_type, content_text, content_url, timestamp, source_app_bundle_id, source_app_name, 
-         is_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+         is_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content, source_window_title)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         
         debugLogger.logDatabaseOperation("Prepared INSERT statement", details: insertSQL)
@@ -528,6 +532,7 @@ class DatabaseManager: @unchecked Sendable {
             bindString(statement, item.attachmentUTI, at: 12)
             bindString(statement, item.physicalFileName, at: 13)
             bindBlob(statement, item.formattedContent, at: 14)
+            bindString(statement, item.sourceWindowTitle, at: 15)
             
             debugLogger.logDatabaseOperation("All parameters bound, executing statement")
             
@@ -566,14 +571,14 @@ class DatabaseManager: @unchecked Sendable {
         if includeBlobs {
             selectSQL = """
             SELECT id, content_type, content_text, content_url, timestamp, source_app_bundle_id, source_app_name,
-                   is_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content
+                   is_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content, source_window_title
             FROM clipboard_history 
             ORDER BY timestamp DESC, id DESC
             """.appending(limitOffsetClause(limit: limit, offset: offset)).appending(";")
         } else {
             selectSQL = """
             SELECT id, content_type, content_text, content_url, timestamp, source_app_bundle_id, source_app_name,
-                   is_pinned, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content
+                   is_pinned, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content, source_window_title
             FROM clipboard_history 
             ORDER BY timestamp DESC, id DESC
             """.appending(limitOffsetClause(limit: limit, offset: offset)).appending(";")
@@ -627,7 +632,7 @@ class DatabaseManager: @unchecked Sendable {
     // Column order for the lightweight SELECT:
     // 0:id, 1:content_type, 2:content_text, 3:content_url, 4:timestamp, 5:source_app_bundle_id,
     // 6:source_app_name, 7:is_pinned, 8:attachment_filename, 9:attachment_file_extension,
-        // 10:attachment_uti, 11:physical_filename, 12:formatted_content
+    // 10:attachment_uti, 11:physical_filename, 12:formatted_content, 13:source_window_title
     private func createClipboardItemFromRowLight(statement: OpaquePointer?) -> ClipboardItem? {
         guard let statement = statement else { return nil }
         guard let idCString = sqlite3_column_text(statement, 0), let uuid = UUID(uuidString: String(cString: idCString)) else {
@@ -651,6 +656,10 @@ class DatabaseManager: @unchecked Sendable {
         }()
         let appName: String? = {
             guard let c = sqlite3_column_text(statement, 6) else { return nil }
+            return String(cString: c)
+        }()
+        let windowTitle: String? = {
+            guard let c = sqlite3_column_text(statement, 13) else { return nil }
             return String(cString: c)
         }()
         let isPinned = sqlite3_column_int(statement, 7) == 1
@@ -684,6 +693,7 @@ class DatabaseManager: @unchecked Sendable {
             isPinned: isPinned,
             sourceAppBundleIdentifier: bundleId,
             sourceAppName: appName,
+            sourceWindowTitle: windowTitle,
             attachmentData: nil,
             isSymlinked: false,
             physicalFileName: physicalFileName,
@@ -713,7 +723,7 @@ class DatabaseManager: @unchecked Sendable {
     func loadPinnedItems() -> [ClipboardItem] {
         let sql = """
         SELECT id, content_type, content_text, content_url, timestamp, source_app_bundle_id, source_app_name,
-               is_pinned, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content
+               is_pinned, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content, source_window_title
         FROM clipboard_history
         WHERE is_pinned = 1
         ORDER BY timestamp DESC;
@@ -734,7 +744,7 @@ class DatabaseManager: @unchecked Sendable {
     func loadRecentUnpinnedItems(limit: Int) -> [ClipboardItem] {
         let sql = """
         SELECT id, content_type, content_text, content_url, timestamp, source_app_bundle_id, source_app_name,
-               is_pinned, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content
+               is_pinned, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content, source_window_title
         FROM clipboard_history
         WHERE is_pinned = 0
         ORDER BY timestamp DESC
@@ -799,7 +809,7 @@ class DatabaseManager: @unchecked Sendable {
         let safeLimit = max(1, min(500, limit))
         let columns = """
         id, content_type, content_text, content_url, timestamp, source_app_bundle_id, source_app_name,
-        is_pinned, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content
+        is_pinned, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content, source_window_title
         """
         var sql = "SELECT \(columns) FROM clipboard_history"
         if cursor != nil {
@@ -831,7 +841,7 @@ class DatabaseManager: @unchecked Sendable {
         // Use case-insensitive match on text/url and optional source app filter
         var sql = """
         SELECT id, content_type, content_text, content_url, timestamp, source_app_bundle_id, source_app_name,
-               is_pinned, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content
+               is_pinned, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content, source_window_title
         FROM clipboard_history
         WHERE (content_text LIKE ? ESCAPE '\\' OR content_url LIKE ? ESCAPE '\\')
         """
@@ -912,7 +922,7 @@ class DatabaseManager: @unchecked Sendable {
 
         var sql = """
         SELECT id, content_type, content_text, content_url, timestamp, source_app_bundle_id, source_app_name,
-               is_pinned, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content
+               is_pinned, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content, source_window_title
         FROM clipboard_history
         """
 
@@ -1052,8 +1062,8 @@ class DatabaseManager: @unchecked Sendable {
         let insertSQL = """
         INSERT INTO recently_deleted 
         (id, content_type, content_text, content_url, original_timestamp, source_app_bundle_id, source_app_name,
-         was_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+         was_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content, source_window_title)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         
         var statement: OpaquePointer?
@@ -1093,6 +1103,7 @@ class DatabaseManager: @unchecked Sendable {
             bindString(statement, item.attachmentUTI, at: 12)
             bindString(statement, item.physicalFileName, at: 13)
             bindBlob(statement, item.formattedContent, at: 14)
+            bindString(statement, item.sourceWindowTitle, at: 15)
             
             debugLogger.logDatabaseOperation("Executing INSERT for recently_deleted")
             let result = sqlite3_step(statement)
@@ -1118,7 +1129,7 @@ class DatabaseManager: @unchecked Sendable {
         let selectSQL = """
         SELECT id, content_type, content_text, content_url, original_timestamp, source_app_bundle_id, source_app_name,
                was_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, 
-               physical_filename, attachment_deleted, deleted_timestamp, formatted_content
+               physical_filename, attachment_deleted, deleted_timestamp, formatted_content, source_window_title
         FROM recently_deleted 
         ORDER BY deleted_timestamp DESC;
         """
@@ -1220,7 +1231,7 @@ class DatabaseManager: @unchecked Sendable {
         let selectSQL = """
         SELECT id, content_type, content_text, content_url, original_timestamp, source_app_bundle_id, source_app_name,
                was_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, 
-               physical_filename, attachment_deleted, deleted_timestamp, formatted_content
+               physical_filename, attachment_deleted, deleted_timestamp, formatted_content, source_window_title
         FROM recently_deleted 
         WHERE id = ? LIMIT 1;
         """
@@ -1532,6 +1543,7 @@ class DatabaseManager: @unchecked Sendable {
             guard let blob = sqlite3_column_blob(statement, 13) else { return nil }
             return Data(bytes: blob, count: Int(sqlite3_column_bytes(statement, 13)))
         }()
+        let windowTitle = sqlite3_column_text(statement, 14).map { String(cString: $0) }
         debugLogger.log("Creating ClipboardItem with all parsed data", level: .debug)
         debugLogger.log("UUID: \(uuid), bundleId: \(bundleId ?? "nil"), appName: \(appName ?? "nil")", level: .debug)
         
@@ -1542,6 +1554,7 @@ class DatabaseManager: @unchecked Sendable {
             isPinned: isPinned,
             sourceAppBundleIdentifier: bundleId,
             sourceAppName: appName,
+            sourceWindowTitle: windowTitle,
             attachmentData: attachmentData,
             isSymlinked: false,
             physicalFileName: physicalFileName,
@@ -1633,6 +1646,7 @@ class DatabaseManager: @unchecked Sendable {
             guard let blob = sqlite3_column_blob(statement, 15) else { return nil }
             return Data(bytes: blob, count: Int(sqlite3_column_bytes(statement, 15)))
         }()
+        let windowTitle = sqlite3_column_text(statement, 16).map { String(cString: $0) }
         
         debugLogger.logDatabaseOperation("Attachment metadata", details: "Filename: \(attachmentFilename ?? "nil"), Extension: \(attachmentFileExtension ?? "nil"), UTI: \(attachmentUTI ?? "nil"), Physical: \(physicalFileName ?? "nil")")
         
@@ -1643,6 +1657,7 @@ class DatabaseManager: @unchecked Sendable {
             isPinned: wasPinned,
             sourceAppBundleIdentifier: bundleId,
             sourceAppName: appName,
+            sourceWindowTitle: windowTitle,
             attachmentData: attachmentData,
             isSymlinked: false,
             physicalFileName: physicalFileName,
@@ -1693,7 +1708,7 @@ class DatabaseManager: @unchecked Sendable {
         // Move non-pinned items to recently_deleted
         let selectSQL = """
         SELECT id, content_type, content_text, content_url, timestamp, source_app_bundle_id, source_app_name,
-               is_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content
+               is_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content, source_window_title
         FROM clipboard_history 
         WHERE is_pinned = 0;
         """

@@ -125,9 +125,13 @@ class ClipboardMonitor {
         }
 
         // Capture frontmost app info on main thread to avoid API misuse
-        let (capturedSourceID, capturedSourceName): (String?, String?) = DispatchQueue.main.sync {
+        let (capturedSourceID, capturedSourceName, capturedWindowTitle): (String?, String?, String?) = DispatchQueue.main.sync {
             let app = NSWorkspace.shared.frontmostApplication
-            return (app?.bundleIdentifier, app?.localizedName)
+            return (
+                app?.bundleIdentifier,
+                app?.localizedName,
+                WindowTitleCaptureService.shared.title(for: app?.processIdentifier)
+            )
         }
         print("ClipboardMonitor: Source app: \(capturedSourceName ?? "Unknown") (\(capturedSourceID ?? "no bundle ID"))")
 
@@ -143,6 +147,7 @@ class ClipboardMonitor {
 
         let sourceID = capturedSourceID
         let sourceName = capturedSourceName
+        let sourceWindowTitle = capturedWindowTitle
         var newItem: ClipboardItem?
 
         // Prioritize file URLs, then fall back to strings.
@@ -186,7 +191,7 @@ class ClipboardMonitor {
                                 let itemID = UUID()
                                 physicalFileName = settingsStore.saveFilePhysically(fileData, originalURL: fileURL, for: itemID)
                                 // Create item with the predetermined ID
-                                newItem = ClipboardItem(id: itemID, content: .fileURL(fileURL), sourceAppBundleIdentifier: sourceID, sourceAppName: sourceName, attachmentData: nil, isSymlinked: false, physicalFileName: physicalFileName)
+                                newItem = ClipboardItem(id: itemID, content: .fileURL(fileURL), sourceAppBundleIdentifier: sourceID, sourceAppName: sourceName, sourceWindowTitle: sourceWindowTitle, attachmentData: nil, isSymlinked: false, physicalFileName: physicalFileName)
                             } else {
                                 // Save as base64 in JSON
                                 attachmentData = fileData
@@ -201,7 +206,7 @@ class ClipboardMonitor {
             
             // Create item if not already created above
             if newItem == nil {
-                newItem = ClipboardItem(content: .fileURL(fileURL), sourceAppBundleIdentifier: sourceID, sourceAppName: sourceName, attachmentData: attachmentData, isSymlinked: isSymlinked, physicalFileName: physicalFileName)
+                newItem = ClipboardItem(content: .fileURL(fileURL), sourceAppBundleIdentifier: sourceID, sourceAppName: sourceName, sourceWindowTitle: sourceWindowTitle, attachmentData: attachmentData, isSymlinked: isSymlinked, physicalFileName: physicalFileName)
             }
 
         } else if let copiedString = maybeString, !copiedString.isEmpty {
@@ -209,7 +214,7 @@ class ClipboardMonitor {
             
             // Check if text meets minimum length requirement
             if copiedString.count >= settingsStore.minTextLength {
-                newItem = ClipboardItem(content: .text(copiedString), sourceAppBundleIdentifier: sourceID, sourceAppName: sourceName, formattedContent: maybeFormattedContent)
+                newItem = ClipboardItem(content: .text(copiedString), sourceAppBundleIdentifier: sourceID, sourceAppName: sourceName, sourceWindowTitle: sourceWindowTitle, formattedContent: maybeFormattedContent)
             } else {
                 print("ClipboardMonitor: Text too short (\(copiedString.count) chars, minimum: \(settingsStore.minTextLength)), skipping")
             }

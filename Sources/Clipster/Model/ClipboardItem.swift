@@ -16,6 +16,7 @@ struct ClipboardItem: Identifiable, Codable, Equatable {
     var isPinned: Bool
     let sourceAppBundleIdentifier: String?
     let sourceAppName: String?
+    let sourceWindowTitle: String?
     var attachmentData: Data?
     var isSymlinked: Bool
     var physicalFileName: String? // For physical file storage
@@ -29,13 +30,14 @@ struct ClipboardItem: Identifiable, Codable, Equatable {
     var attachmentUTI: String?
 
     /// Convenience initializer for creating new clipboard items.
-    init(id: UUID = UUID(), content: ClipboardContent, timestamp: Date = Date(), isPinned: Bool = false, sourceAppBundleIdentifier: String? = nil, sourceAppName: String? = nil, attachmentData: Data? = nil, isSymlinked: Bool = false, physicalFileName: String? = nil, hasInlineAttachment: Bool = false, attachmentFilename: String? = nil, attachmentFileExtension: String? = nil, attachmentUTI: String? = nil, formattedContent: Data? = nil) {
+    init(id: UUID = UUID(), content: ClipboardContent, timestamp: Date = Date(), isPinned: Bool = false, sourceAppBundleIdentifier: String? = nil, sourceAppName: String? = nil, sourceWindowTitle: String? = nil, attachmentData: Data? = nil, isSymlinked: Bool = false, physicalFileName: String? = nil, hasInlineAttachment: Bool = false, attachmentFilename: String? = nil, attachmentFileExtension: String? = nil, attachmentUTI: String? = nil, formattedContent: Data? = nil) {
         self.id = id
         self.content = content
         self.timestamp = timestamp
         self.isPinned = isPinned
         self.sourceAppBundleIdentifier = sourceAppBundleIdentifier
         self.sourceAppName = sourceAppName
+        self.sourceWindowTitle = sourceWindowTitle
         self.attachmentData = attachmentData
         self.isSymlinked = isSymlinked
         self.physicalFileName = physicalFileName
@@ -48,7 +50,7 @@ struct ClipboardItem: Identifiable, Codable, Equatable {
     
     // Custom Codable implementation to handle backward compatibility
     private enum CodingKeys: String, CodingKey {
-        case id, content, timestamp, isPinned, sourceAppBundleIdentifier, sourceAppName, attachmentData, isSymlinked, physicalFileName, attachmentFilename, attachmentFileExtension, attachmentUTI, formattedContent
+        case id, content, timestamp, isPinned, sourceAppBundleIdentifier, sourceAppName, sourceWindowTitle, attachmentData, isSymlinked, physicalFileName, attachmentFilename, attachmentFileExtension, attachmentUTI, formattedContent
     }
     
     init(from decoder: Decoder) throws {
@@ -64,6 +66,7 @@ struct ClipboardItem: Identifiable, Codable, Equatable {
         isPinned = try container.decode(Bool.self, forKey: .isPinned)
         sourceAppBundleIdentifier = try container.decodeIfPresent(String.self, forKey: .sourceAppBundleIdentifier)
         sourceAppName = try container.decodeIfPresent(String.self, forKey: .sourceAppName)
+        sourceWindowTitle = try container.decodeIfPresent(String.self, forKey: .sourceWindowTitle)
         attachmentData = try container.decodeIfPresent(Data.self, forKey: .attachmentData)
         
         // Provide default value for isSymlinked if not present (backward compatibility)
@@ -88,6 +91,7 @@ struct ClipboardItem: Identifiable, Codable, Equatable {
         try container.encode(isPinned, forKey: .isPinned)
         try container.encodeIfPresent(sourceAppBundleIdentifier, forKey: .sourceAppBundleIdentifier)
         try container.encodeIfPresent(sourceAppName, forKey: .sourceAppName)
+        try container.encodeIfPresent(sourceWindowTitle, forKey: .sourceWindowTitle)
         try container.encodeIfPresent(attachmentData, forKey: .attachmentData)
         try container.encode(isSymlinked, forKey: .isSymlinked)
         try container.encodeIfPresent(physicalFileName, forKey: .physicalFileName)

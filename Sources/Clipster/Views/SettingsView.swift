@@ -4,9 +4,11 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var settings: SettingsStore
     @EnvironmentObject var historyStore: ClipboardHistoryStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab: SettingsTab = .general
     @State private var selection: Set<String> = []
     @State private var isShowingClearOptions: Bool = false
+    @State private var hasScreenRecordingPermission = WindowTitleCaptureService.shared.hasScreenRecordingPermission
     
     private let debugLogger = DebugLogger.shared
 
@@ -16,6 +18,7 @@ struct SettingsView: View {
         case blacklist = "Blacklist"
         case archive = "Archive"
         case advanced = "Advanced"
+        case optionalFeatures = "Optional Features"
         
         var id: String { rawValue }
         
@@ -26,6 +29,7 @@ struct SettingsView: View {
             case .blacklist: return "shield.fill"
             case .archive: return "archivebox.fill"
             case .advanced: return "wrench.and.screwdriver.fill"
+            case .optionalFeatures: return "sparkles"
             }
         }
         
@@ -36,6 +40,7 @@ struct SettingsView: View {
             case .blacklist: return .red
             case .archive: return .purple
             case .advanced: return .orange
+            case .optionalFeatures: return .purple
             }
         }
     }
@@ -105,6 +110,8 @@ struct SettingsView: View {
                         }
                 case .advanced:
                     advancedView()
+                case .optionalFeatures:
+                    optionalFeaturesView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -120,6 +127,10 @@ struct SettingsView: View {
             if newValue == .archive {
                 debugLogger.logArchiveOperation("Archive tab selected", details: "About to show ArchiveView")
             }
+            if newValue == .optionalFeatures { refreshScreenRecordingPermission() }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active { refreshScreenRecordingPermission() }
         }
         .sheet(isPresented: $isShowingClearOptions) {
             ClearHistoryOptionsView(historyStore: historyStore, settingsStore: settings)
@@ -479,6 +490,48 @@ struct SettingsView: View {
             .padding(24)
         }
         .animation(nil, value: settings.recentUnpinnedInitialLoadLimit)
+    }
+
+    @ViewBuilder
+    private func optionalFeaturesView() -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                headerView(title: "Optional Features", subtitle: "Preview upcoming capabilities", icon: "sparkles", iconColor: .purple)
+
+                settingsSection(title: "Window Titles — Coming Soon") {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text("Clipster can optionally save the title of the window a clip came from. This may help identify browser pages and documents. Window titles are not currently shown or searchable in Clipster.")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+
+                        HStack(spacing: 10) {
+                            Image(systemName: hasScreenRecordingPermission ? "checkmark.circle.fill" : "lock.fill")
+                                .foregroundStyle(hasScreenRecordingPermission ? Color.green : Color.secondary)
+                            Text(hasScreenRecordingPermission ? "Screen Recording permission is enabled" : "Screen Recording permission is not enabled")
+                                .font(.body.weight(.medium))
+                            Spacer()
+                        }
+
+                        Text("macOS requires Screen Recording permission to provide other apps’ window titles. Clipster only reads window metadata; it does not capture screen images. If Clipster is not listed in System Settings, use the add button there to select it. Without permission, clips continue to be captured normally and their window title is left empty.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+
+                        if !hasScreenRecordingPermission {
+                            Button("Open Screen Recording Settings") {
+                                WindowTitleCaptureService.shared.openScreenRecordingSettings()
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+            .padding(24)
+        }
+        .onAppear(perform: refreshScreenRecordingPermission)
+    }
+
+    private func refreshScreenRecordingPermission() {
+        hasScreenRecordingPermission = WindowTitleCaptureService.shared.hasScreenRecordingPermission
     }
     
     // MARK: - Helper Views

@@ -529,7 +529,7 @@ final class BackupExportService: @unchecked Sendable {
     private func exportItemsJSON(from databaseURL: URL, to jsonURL: URL) throws {
         let sql = """
         SELECT id, content_type, content_text, content_url, timestamp, source_app_bundle_id, source_app_name,
-               is_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename
+               is_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, source_window_title
         FROM clipboard_history
         ORDER BY timestamp DESC;
         """
@@ -547,7 +547,7 @@ final class BackupExportService: @unchecked Sendable {
     private func exportArchivedItemsJSON(from databaseURL: URL, to jsonURL: URL) throws {
         let sql = """
         SELECT id, content_type, content_text, content_url, original_timestamp, source_app_bundle_id, source_app_name,
-               was_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename
+               was_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, source_window_title
         FROM recently_deleted
         ORDER BY deleted_timestamp DESC;
         """
@@ -659,6 +659,7 @@ final class BackupExportService: @unchecked Sendable {
         let attachmentFileExtension = sqlite3_column_text(statement, 10).map { String(cString: $0) }
         let attachmentUTI = sqlite3_column_text(statement, 11).map { String(cString: $0) }
         let physicalFilename = sqlite3_column_text(statement, 12).map { String(cString: $0) }
+        let sourceWindowTitle = sqlite3_column_text(statement, 13).map { String(cString: $0) }
 
         return ClipboardItem(
             id: uuid,
@@ -667,6 +668,7 @@ final class BackupExportService: @unchecked Sendable {
             isPinned: isPinned,
             sourceAppBundleIdentifier: sourceBundleId,
             sourceAppName: sourceAppName,
+            sourceWindowTitle: sourceWindowTitle,
             attachmentData: attachmentData,
             isSymlinked: false,
             physicalFileName: physicalFilename,
