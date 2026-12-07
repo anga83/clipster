@@ -2,6 +2,8 @@
 
 Clipster keeps a searchable history of text and files copied on your Mac. Use the menu bar popover for quick access or open the main window to search, filter and manage your history.
 
+![Screenshot](./.github/demo.jpeg)
+
 ## Features
 
 - Keeps a local history of copied text and file URLs.
