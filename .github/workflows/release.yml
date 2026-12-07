@@ -121,17 +121,15 @@ jobs:
         shell: bash
         env:
           BEFORE: ${{ github.event.before }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          PREVIOUS_TAG=$(git tag --list 'v[0-9]*' --sort=-version:refname | head -n 1)
+          PREVIOUS_TAG=$(git tag --list 'v[0-9]*' --sort=-version:refname | awk -v current="$TAG" '$0 != current { print; exit }')
           if [[ -n "$PREVIOUS_TAG" ]]; then
             BASE="$PREVIOUS_TAG"
-            RANGE_LABEL="${PREVIOUS_TAG}..${GITHUB_SHA}"
           elif [[ -n "$BEFORE" && "$BEFORE" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
             BASE="$BEFORE"
-            RANGE_LABEL="${BEFORE}..${GITHUB_SHA}"
           else
             BASE=$(git rev-list --max-parents=0 "$GITHUB_SHA" | tail -n 1)
-            RANGE_LABEL="${BASE}..${GITHUB_SHA}"
           fi
 
           {
@@ -140,7 +138,9 @@ jobs:
             git log --invert-grep --grep='\[skip-release-notes\]' --pretty=format:'- %s (%h)' "${BASE}..${GITHUB_SHA}"
             echo
             echo
-            echo "Commit range: \`${RANGE_LABEL}\`."
+            echo "## Full Changelog"
+            echo
+            echo "[Compare ${BASE}...${TAG}](https://github.com/${GITHUB_REPOSITORY}/compare/${BASE}...${TAG})"
           } > "$RUNNER_TEMP/release-notes.md"
 
       - name: Update existing release notes
