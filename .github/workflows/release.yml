@@ -11,6 +11,15 @@ on:
         required: false
         type: boolean
         default: false
+      update_release_notes:
+        description: Update an existing release without rebuilding
+        required: false
+        type: boolean
+        default: false
+      release_notes:
+        description: Markdown body to set when updating an existing release
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -28,13 +37,17 @@ jobs:
         id: version
         env:
           FORCE_REBUILD: ${{ inputs.force_rebuild }}
+          UPDATE_RELEASE_NOTES: ${{ inputs.update_release_notes }}
         shell: bash
         run: |
           VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Sources/Clipster/Resources/Info.plist)
           TAG="v${VERSION}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          if [[ "$FORCE_REBUILD" == "true" ]]; then
+          if [[ "$UPDATE_RELEASE_NOTES" == "true" ]]; then
+            echo "already_released=true" >> "$GITHUB_OUTPUT"
+            echo "Updating release notes only for ${TAG}."
+          elif [[ "$FORCE_REBUILD" == "true" ]]; then
             echo "already_released=false" >> "$GITHUB_OUTPUT"
             echo "Force rebuild requested for ${TAG}."
           elif git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
@@ -129,6 +142,20 @@ jobs:
             echo
             echo "Commit range: \`${RANGE_LABEL}\`."
           } > "$RUNNER_TEMP/release-notes.md"
+
+      - name: Update existing release notes
+        if: ${{ inputs.update_release_notes }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          if [[ -z "$RELEASE_NOTES" ]]; then
+            echo "::error::Provide release_notes when update_release_notes is enabled."
+            exit 1
+          fi
+          printf '%s\n' "$RELEASE_NOTES" > "$RUNNER_TEMP/release-notes.md"
+          gh release edit "${{ steps.version.outputs.tag }}" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
 
       - name: Publish GitHub release
         if: steps.version.outputs.already_released == 'false'
