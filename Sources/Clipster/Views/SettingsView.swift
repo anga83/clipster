@@ -140,13 +140,13 @@ struct SettingsView: View {
                 settingsSection(title: "Keyboard Shortcuts") {
                     VStack(alignment: .leading, spacing: 14) {
                         toggleRow(
-                            title: "Enable global shortcut",
-                            subtitle: "Press ⌥⌘V to manually capture clipboard content, bypassing blacklisted apps",
+                            title: "Enable capture shortcut",
+                            subtitle: "Press ⌘⌃C to save the currently selected text as a new clip, even in blacklisted apps or when it is shorter than the minimum text length.",
                             isOn: $settings.enableGlobalShortcut
                         )
-                        
+
                         if settings.enableGlobalShortcut {
-                            infoBox(text: "Use Option+Command+V to force-capture clipboard content from any app, including blacklisted ones")
+                            infoBox(text: "Captured selections go straight into the Clipster history — your clipboard content is left unchanged. Requires Accessibility permission (System Settings → Privacy & Security → Accessibility).")
                         }
                     }
                 }
