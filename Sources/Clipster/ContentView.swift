@@ -652,25 +652,6 @@ extension ContentView {
                                 .foregroundColor(.secondary)
                         }
 
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .foregroundColor(.secondary)
-                            TextField("Search apps", text: $draftAppSearchText)
-                                .textFieldStyle(.plain)
-                            if !draftAppSearchText.isEmpty {
-                                Button {
-                                    draftAppSearchText = ""
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundColor(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                                .help("Clear app search")
-                            }
-                        }
-                        .padding(8)
-                        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-
                         let matchingApps = filterAppMetadata.filter {
                             draftAppSearchText.isEmpty || $0.localizedCaseInsensitiveContains(draftAppSearchText)
                         }
@@ -682,7 +663,7 @@ extension ContentView {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.vertical, 8)
                             } else {
-                                LazyVStack(alignment: .leading, spacing: 2) {
+                                LazyVStack(alignment: .leading, spacing: 7) {
                                     ForEach(matchingApps, id: \.self) { appName in
                                         Toggle(
                                             appName,
@@ -698,13 +679,19 @@ extension ContentView {
                                             )
                                         )
                                         .toggleStyle(.checkbox)
+                                        .padding(.vertical, 2)
                                     }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
-                        .frame(height: max(36, min(CGFloat(matchingApps.count) * 28, 180)))
-                        .border(Color.secondary.opacity(0.2), width: 1)
+                        .frame(height: max(40, min(CGFloat(matchingApps.count) * 34, 210)))
+                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
+                        }
+                        .padding(.top, 4)
                     }
                 }
 
@@ -760,26 +747,31 @@ extension ContentView {
                             .foregroundColor(.secondary)
                     }
                 }
-
-                Section {
-                    HStack {
-                        Text("\(filteredItems.count) filtered entries")
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        Button("Reset Filters") {
-                            resetDraftFilters()
-                        }
-                        Button("Apply") {
-                            applyDraftFilters()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(isRunningQuery)
-                    }
-                }
             }
             .formStyle(.grouped)
             .frame(minWidth: 560, minHeight: 520)
             .navigationTitle("Filter")
+            .searchable(text: $draftAppSearchText, prompt: "Search Apps")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Reset") {
+                        resetDraftFilters()
+                    }
+                    .help("Reset all filter options")
+                }
+
+                ToolbarItem(placement: .status) {
+                    Text("\(filteredItems.count) filtered entries")
+                        .foregroundColor(.secondary)
+                }
+
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") {
+                        applyDraftFilters()
+                    }
+                    .disabled(isRunningQuery)
+                }
+            }
             .onChange(of: draftMinTextLengthFilter) { _, _ in
                 normalizeDraftTextLengthBounds()
             }
