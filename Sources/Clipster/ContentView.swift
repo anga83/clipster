@@ -654,6 +654,7 @@ extension ContentView {
 
                         TextField("Search Apps", text: $draftAppSearchText)
                             .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.leading)
 
                         let matchingApps = filterAppMetadata.filter {
                             draftAppSearchText.isEmpty || $0.localizedCaseInsensitiveContains(draftAppSearchText)
