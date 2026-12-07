@@ -5,6 +5,12 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: Build and publish even if the version tag already exists
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -20,13 +26,18 @@ jobs:
 
       - name: Read app version and check release tag
         id: version
+        env:
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
         shell: bash
         run: |
           VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Sources/Clipster/Resources/Info.plist)
           TAG="v${VERSION}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+          if [[ "$FORCE_REBUILD" == "true" ]]; then
+            echo "already_released=false" >> "$GITHUB_OUTPUT"
+            echo "Force rebuild requested for ${TAG}."
+          elif git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
             echo "already_released=true" >> "$GITHUB_OUTPUT"
             echo "Release ${TAG} already exists; this push will not replace it."
           else
