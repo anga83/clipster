@@ -652,6 +652,9 @@ extension ContentView {
                                 .foregroundColor(.secondary)
                         }
 
+                        TextField("Search Apps", text: $draftAppSearchText)
+                            .textFieldStyle(.roundedBorder)
+
                         let matchingApps = filterAppMetadata.filter {
                             draftAppSearchText.isEmpty || $0.localizedCaseInsensitiveContains(draftAppSearchText)
                         }
@@ -686,11 +689,6 @@ extension ContentView {
                             }
                         }
                         .frame(height: max(40, min(CGFloat(matchingApps.count) * 34, 210)))
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 7)
-                                .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
-                        }
                         .padding(.top, 4)
                     }
                 }
@@ -751,32 +749,26 @@ extension ContentView {
             .formStyle(.grouped)
             .frame(minWidth: 560, minHeight: 520)
             .navigationTitle("Filter")
-            .searchable(text: $draftAppSearchText, prompt: "Search Apps")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Reset") {
-                        resetDraftFilters()
-                    }
-                    .help("Reset all filter options")
-                }
-
-                ToolbarItem(placement: .status) {
-                    Text("\(filteredItems.count) filtered entries")
-                        .foregroundColor(.secondary)
-                }
-
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply") {
-                        applyDraftFilters()
-                    }
-                    .disabled(isRunningQuery)
-                }
-            }
             .onChange(of: draftMinTextLengthFilter) { _, _ in
                 normalizeDraftTextLengthBounds()
             }
             .onChange(of: draftMaxTextLengthFilter) { _, _ in
                 normalizeDraftTextLengthBounds()
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Reset") {
+                    resetDraftFilters()
+                }
+                .help("Reset all filter options")
+            }
+
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Apply") {
+                    applyDraftFilters()
+                }
+                .disabled(isRunningQuery)
             }
         }
     }
