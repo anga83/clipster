@@ -4,7 +4,7 @@ Stand: 24. November 2026
 
 ## Projekt und aktueller Stand
 
-Clipster ist ein nativer macOS-Zwischenablage-Manager mit SwiftUI und AppKit. Die App läuft mit Menüleisten-Popover und optionalem Hauptfenster. App-Version und Build-Nummer werden in `Sources/Clipster/Resources/Info.plist` gepflegt (derzeit `2.6.3`, Build `45`). Mindestversion ist macOS 15.
+Clipster ist ein nativer macOS-Zwischenablage-Manager mit SwiftUI und AppKit. Die App läuft mit Menüleisten-Popover und optionalem Hauptfenster. App-Version und Build-Nummer werden in `Sources/Clipster/Resources/Info.plist` gepflegt (derzeit `2.6.3`, Build `46`). Mindestversion ist macOS 15.
 
 Das Repository verwendet Swift Package Manager. Es gibt ein ausführbares Target `Clipster`, aber derzeit kein separates Test-Target. SQLite wird über `sqlite3` eingebunden. AppKit- und SwiftUI-Funktionen werden im Paket direkt verwendet.
 
@@ -43,6 +43,17 @@ swift build
 ```
 
 Das ausführbare Debug-Binary liegt unter `.build/debug/Clipster`; den Release-Build erzeugt `swift build -c release` unter `.build/release/Clipster`. SwiftPM erstellt selbst kein vollständiges `.app`-Bundle.
+
+### CLI-Demo-Modus
+
+Für Screenshots und Vorführungen kann das ausführbare Binary direkt mit `--demo` gestartet werden:
+
+```bash
+swift build -c release
+.build/release/Clipster --demo
+```
+
+Der Modus zeigt zehn fiktive englischsprachige Clips aus Google Chrome, Microsoft Word, VS Code, Terminal und TextEdit mit zufälligen Zeitstempeln aus den letzten 14 Tagen. Er öffnet keine History-Datenbank und startet weder Clipboard-Monitoring noch globale Clipboard-Shortcuts. Suche und Filter arbeiten nur mit den Beispieldaten; Aktionen zum Kopieren, Ändern, Löschen, Importieren oder Exportieren sind gesperrt. Ein normaler Start ohne `--demo` verwendet weiterhin die echte History.
 
 ### App-Bundle lokal erstellen
 

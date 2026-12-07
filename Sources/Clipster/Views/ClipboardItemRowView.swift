@@ -4,6 +4,7 @@ import QuickLook
 /// A view that displays a single row in the clipboard history list.
 struct ClipboardItemRowView: View {
     let item: ClipboardItem
+    let isReadOnly: Bool
     let deleteAction: () -> Void
     let showInTimelineAction: (() -> Void)?
     let isSelectionMode: Bool
@@ -97,11 +98,14 @@ struct ClipboardItemRowView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
+            guard !isReadOnly else { return }
             print("🔴 DEBUG: Item tapped - ID: \(item.id)")
             copyItemToClipboard()
         }
         .contextMenu {
-            contextMenuItems()
+            if !isReadOnly {
+                contextMenuItems()
+            }
         }
         .quickLookPreview($quickLookURL)
     }
@@ -162,6 +166,7 @@ struct ClipboardItemRowView: View {
     }
 
     private func copyItemToClipboard() {
+        guard !isReadOnly else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         switch item.content {
@@ -179,6 +184,7 @@ struct ClipboardItemRowView: View {
     }
 
     private func copyFormattedItemToClipboard() {
+        guard !isReadOnly else { return }
         guard case .text(let string) = item.content, let rtfData = item.formattedContent else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()

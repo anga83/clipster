@@ -166,7 +166,7 @@ struct ContentView: View {
             advancedFiltersView
         }
         .toolbar {
-            if !isPopover {
+            if !isPopover && !historyStore.isDemoMode {
                 ToolbarItem(placement: .primaryAction) {
                     Button(action: { historyStore.importHistory(settingsStore: settingsStore) }) {
                         Label("Import", systemImage: "square.and.arrow.down")
@@ -210,7 +210,7 @@ struct ContentView: View {
             }
             
             // Selection Mode Toolbar
-            if isSelectionMode && !isPopover {
+            if isSelectionMode && !isPopover && !historyStore.isDemoMode {
                 ToolbarItem(placement: .status) {
                     HStack {
                         Button(selectedItems.count == filteredItems.count ? "Deselect All" : "Select All") {
@@ -460,6 +460,7 @@ struct ContentView: View {
         // Quiet debug: removed noisy per-row print that flooded the console
         ClipboardItemRowView(
             item: item,
+            isReadOnly: historyStore.isDemoMode,
             deleteAction: {
                 // Perform deletion without implicit list animations to avoid reentrancy
                 historyStore.removeItemAndCleanup(item, settingsStore: settingsStore)
@@ -579,26 +580,28 @@ struct ContentView: View {
 
             Spacer()
 
-            Menu {
-                Button("Open Main Window") {
-                    openMainWindowFromPopoverMenu()
+            if !historyStore.isDemoMode {
+                Menu {
+                    Button("Open Main Window") {
+                        openMainWindowFromPopoverMenu()
+                    }
+                    Divider()
+                    Button("Import History...") {
+                        historyStore.importHistory(settingsStore: settingsStore)
+                    }
+                    Button("Export History...") {
+                        startExportHistory()
+                    }
+                    Divider()
+                    Button("Quit Clipster", role: .destructive) {
+                        NSApp.terminate(nil)
+                    }
+                } label: {
+                    Image(systemName: "gearshape.fill")
                 }
-                Divider()
-                Button("Import History...") {
-                    historyStore.importHistory(settingsStore: settingsStore)
-                }
-                Button("Export History...") {
-                    startExportHistory()
-                }
-                Divider()
-                Button("Quit Clipster", role: .destructive) {
-                    NSApp.terminate(nil)
-                }
-            } label: {
-                Image(systemName: "gearshape.fill")
+                .menuStyle(.borderlessButton)
+                .frame(width: 30)
             }
-            .menuStyle(.borderlessButton)
-            .frame(width: 30)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -871,6 +874,7 @@ extension ContentView {
     }
 
     private func exportFilteredItemsAsJSON() {
+        guard !historyStore.isDemoMode else { return }
         guard shouldUseDatabaseQuery, !filteredItems.isEmpty else {
             return
         }
@@ -1076,6 +1080,7 @@ extension ContentView {
     }
 
     private func startExportHistory() {
+        guard !historyStore.isDemoMode else { return }
         if isPopover {
             closePopoverIfNeeded()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
@@ -1137,6 +1142,7 @@ extension ContentView {
     }
     
     private func deleteSelectedItems() {
+        guard !historyStore.isDemoMode else { return }
         let itemsToDelete = historyStore.items.filter { selectedItems.contains($0.id) }
         for item in itemsToDelete {
             historyStore.removeItemAndCleanup(item, settingsStore: settingsStore)

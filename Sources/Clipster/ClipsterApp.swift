@@ -10,12 +10,15 @@ struct ClipsterApp: App {
     @State private var clipboardMonitor: ClipboardMonitor?
     @State private var globalShortcutService: GlobalShortcutService?
     @State private var isMainWindowOpen = false
+    private let isDemoMode: Bool
 
     init() {
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 0.3])
+        let isDemoMode = CommandLine.arguments.contains("--demo")
+        self.isDemoMode = isDemoMode
         let settings = SettingsStore()
         _settingsStore = StateObject(wrappedValue: settings)
-        _historyStore = StateObject(wrappedValue: ClipboardHistoryStore(settingsStore: settings))
+        _historyStore = StateObject(wrappedValue: ClipboardHistoryStore(settingsStore: settings, demoMode: isDemoMode))
     }
 
     private func openMainWindow() {
@@ -75,17 +78,18 @@ struct ClipsterApp: App {
             .buttonStyle(PlainButtonStyle())
             .onAppear {
                 // Ensure services are running even when only menu bar is active
-                if clipboardMonitor == nil {
+                if !isDemoMode, clipboardMonitor == nil {
                     clipboardMonitor = ClipboardMonitor(historyStore: historyStore, settingsStore: settingsStore)
                     clipboardMonitor?.startMonitoring()
                 }
                 
-                if globalShortcutService == nil && settingsStore.enableGlobalShortcut {
+                if !isDemoMode, globalShortcutService == nil && settingsStore.enableGlobalShortcut {
                     globalShortcutService = GlobalShortcutService(historyStore: historyStore, settingsStore: settingsStore)
                     globalShortcutService?.startMonitoring()
                 }
             }
             .onChange(of: settingsStore.enableGlobalShortcut) { enabled in
+                guard !isDemoMode else { return }
                 if enabled && globalShortcutService == nil {
                     globalShortcutService = GlobalShortcutService(historyStore: historyStore, settingsStore: settingsStore)
                     globalShortcutService?.startMonitoring()
@@ -106,27 +110,30 @@ struct ClipsterApp: App {
                 .environmentObject(timelineNavigation)
                 .onAppear {
                     // Defer background services slightly to avoid main-thread hitches at launch (Sequoia)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        if clipboardMonitor == nil {
-                            clipboardMonitor = ClipboardMonitor(historyStore: historyStore, settingsStore: settingsStore)
-                            clipboardMonitor?.startMonitoring()
+                    if !isDemoMode {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            if clipboardMonitor == nil {
+                                clipboardMonitor = ClipboardMonitor(historyStore: historyStore, settingsStore: settingsStore)
+                                clipboardMonitor?.startMonitoring()
+                            }
+
+                            // Start global shortcut service if enabled
+                            if globalShortcutService == nil && settingsStore.enableGlobalShortcut {
+                                globalShortcutService = GlobalShortcutService(historyStore: historyStore, settingsStore: settingsStore)
+                                globalShortcutService?.startMonitoring()
+                            }
                         }
 
-                        // Start global shortcut service if enabled
-                        if globalShortcutService == nil && settingsStore.enableGlobalShortcut {
-                            globalShortcutService = GlobalShortcutService(historyStore: historyStore, settingsStore: settingsStore)
-                            globalShortcutService?.startMonitoring()
-                        }
+                        // Request notification permissions for global shortcut feedback
+                        requestNotificationPermissions()
                     }
-
-                    // Request notification permissions for global shortcut feedback
-                    requestNotificationPermissions()
 
                     // If the main window is visible, the app must be regular to show menu bar entries.
                     isMainWindowOpen = true
                     updateActivationPolicyForMainWindowVisibility(isVisible: true)
                 }
                 .onChange(of: settingsStore.enableGlobalShortcut) { enabled in
+                    guard !isDemoMode else { return }
                     if enabled && globalShortcutService == nil {
                         globalShortcutService = GlobalShortcutService(historyStore: historyStore, settingsStore: settingsStore)
                         globalShortcutService?.startMonitoring()
@@ -149,12 +156,13 @@ struct ClipsterApp: App {
             }
         }
 
-    menuBarExtraScene
+        menuBarExtraScene
 
         Settings {
             SettingsView()
                 .environmentObject(settingsStore)
                 .environmentObject(historyStore)
+                .disabled(isDemoMode)
         }
 
         WindowGroup(id: "about-window") {

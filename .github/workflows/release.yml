@@ -113,7 +113,7 @@ jobs:
           {
             echo "## Changes"
             echo
-            git log --pretty=format:'- %s (%h)' "${BASE}..${GITHUB_SHA}"
+            git log --invert-grep --grep='\[skip-release-notes\]' --pretty=format:'- %s (%h)' "${BASE}..${GITHUB_SHA}"
             echo
             echo
             echo "Commit range: \`${RANGE_LABEL}\`."

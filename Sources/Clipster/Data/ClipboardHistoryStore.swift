@@ -16,7 +16,8 @@ class ClipboardHistoryStore: ObservableObject {
     @Published var items: [ClipboardItem] = []
     @Published var isInitialLoadComplete: Bool = false
     @Published var totalItemCount: Int = 0
-    private let databaseManager: DatabaseManager
+    private let databaseManager: DatabaseManager?
+    let isDemoMode: Bool
     private var cancellables = Set<AnyCancellable>()
     private let debugLogger = DebugLogger.shared
     private let backupExportService = BackupExportService()
@@ -27,11 +28,23 @@ class ClipboardHistoryStore: ObservableObject {
 
     private let settingsStore: SettingsStore
 
-    init(settingsStore: SettingsStore) {
+    init(settingsStore: SettingsStore, demoMode: Bool = false) {
         debugLogger.logFunctionEntry()
         debugLogger.log("Initializing ClipboardHistoryStore", level: .info)
         
         self.settingsStore = settingsStore
+        self.isDemoMode = demoMode
+
+        if demoMode {
+            self.databaseManager = nil
+            self.items = DemoClipFactory.makeClips()
+            self.totalItemCount = self.items.count
+            self.isInitialLoadComplete = true
+            debugLogger.log("Loaded in-memory demo clips; database access is disabled", level: .info)
+            debugLogger.logFunctionExit()
+            return
+        }
+
         self.databaseManager = DatabaseManager()
         debugLogger.log("DatabaseManager created", level: .info)
         
@@ -44,10 +57,10 @@ class ClipboardHistoryStore: ObservableObject {
     // MARK: - Private Methods
 
     private func loadItemsFromDatabase() {
+        guard let db = databaseManager else { return }
         debugLogger.logFunctionEntry()
         debugLogger.log("Loading items from database asynchronously (Sequoia compatibility)", level: .info)
 
-        let db = databaseManager // capture outside to avoid actor checks in detached task
         let limitParam = max(50, min(5000, settingsStore.recentUnpinnedInitialLoadLimit))
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let self = self else { return }
@@ -81,10 +94,12 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Public refresh to apply changed limits without app restart
     func refreshInitialLoad() {
+        guard !isDemoMode else { return }
         loadItemsFromDatabase()
     }
 
     private func refreshTotalItemCountIfNeeded(force: Bool = false) {
+        guard let db = databaseManager else { return }
         guard force || newItemsSinceLastCountRefresh >= countRefreshBatchSize else {
             return
         }
@@ -95,7 +110,6 @@ class ClipboardHistoryStore: ObservableObject {
         isRefreshingTotalCount = true
         newItemsSinceLastCountRefresh = 0
 
-        let db = databaseManager
         Task.detached(priority: .utility) { [weak self] in
             guard let self = self else { return }
             let latestCount = db.countAllClipboardItems()
@@ -108,18 +122,33 @@ class ClipboardHistoryStore: ObservableObject {
 
     // MARK: - Searching all history without loading everything into memory
     func searchAllHistory(_ text: String, sourceAppName: String? = nil) -> [ClipboardItem] {
+        if isDemoMode {
+            let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return items.filter { item in
+                (sourceAppName == nil || item.sourceAppName == sourceAppName)
+                    && (query.isEmpty || itemMatchesSearch(item, query: query))
+            }
+        }
         // Run synchronously using lightweight DB path; callers can update UI on main.
-        let db = databaseManager
+        guard let db = databaseManager else { return [] }
         return db.searchClipboardItems(query: text, sourceAppName: sourceAppName, limit: 2000)
     }
 
     func loadFilterMetadata() -> FilterMetadata {
+        if isDemoMode {
+            return FilterMetadata(
+                appNames: Array(Set(items.compactMap(\.sourceAppName))).sorted(),
+                oldestDate: items.map(\.timestamp).min(),
+                newestDate: items.map(\.timestamp).max()
+            )
+        }
+        guard let databaseManager else { return FilterMetadata(appNames: [], oldestDate: nil, newestDate: nil) }
         let meta = databaseManager.loadFilterMetadata()
         return FilterMetadata(appNames: meta.appNames, oldestDate: meta.oldestDate, newestDate: meta.newestDate)
     }
 
     func loadFilterMetadataAsync() async -> FilterMetadata {
-        let db = databaseManager
+        guard !isDemoMode, let db = databaseManager else { return loadFilterMetadata() }
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let meta = db.loadFilterMetadata()
@@ -141,6 +170,20 @@ class ClipboardHistoryStore: ObservableObject {
         maxTextLength: Int,
         useUnlimitedMaxTextLength: Bool
     ) -> [ClipboardItem] {
+        if isDemoMode {
+            return demoItems(
+                matching: searchText,
+                sourceAppNames: sourceAppNames,
+                pinnedOnly: pinnedOnly,
+                useDateRange: useDateRange,
+                startDate: startDate,
+                endDate: endDate,
+                useTextLength: useTextLength,
+                minTextLength: minTextLength,
+                maxTextLength: maxTextLength,
+                useUnlimitedMaxTextLength: useUnlimitedMaxTextLength
+            )
+        }
         let normalizedSearchText = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowerDate = min(startDate, endDate)
         let upperDate = max(startDate, endDate)
@@ -150,6 +193,7 @@ class ClipboardHistoryStore: ObservableObject {
         let normalizedMinTextLength = max(0, minTextLength)
         let normalizedMaxTextLength = max(normalizedMinTextLength, maxTextLength)
 
+        guard let databaseManager else { return [] }
         return databaseManager.queryClipboardItems(
             searchText: normalizedSearchText,
             sourceAppNames: Array(sourceAppNames),
@@ -173,6 +217,20 @@ class ClipboardHistoryStore: ObservableObject {
         maxTextLength: Int,
         useUnlimitedMaxTextLength: Bool
     ) async -> [ClipboardItem] {
+        if isDemoMode {
+            return queryHistoryForFilters(
+                searchText: searchText,
+                sourceAppNames: sourceAppNames,
+                pinnedOnly: pinnedOnly,
+                useDateRange: useDateRange,
+                startDate: startDate,
+                endDate: endDate,
+                useTextLength: useTextLength,
+                minTextLength: minTextLength,
+                maxTextLength: maxTextLength,
+                useUnlimitedMaxTextLength: useUnlimitedMaxTextLength
+            )
+        }
         let normalizedSearchText = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowerDate = min(startDate, endDate)
         let upperDate = max(startDate, endDate)
@@ -182,7 +240,7 @@ class ClipboardHistoryStore: ObservableObject {
         let normalizedMinTextLength = max(0, minTextLength)
         let normalizedMaxTextLength = max(normalizedMinTextLength, maxTextLength)
         let selectedApps = Array(sourceAppNames)
-        let db = databaseManager
+        guard let db = databaseManager else { return [] }
 
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -201,7 +259,14 @@ class ClipboardHistoryStore: ObservableObject {
     }
 
     func loadTimelineWindowAsync(around itemID: UUID) async -> [ClipboardItem] {
-        let db = databaseManager
+        if isDemoMode {
+            let sortedItems = items.sorted { $0.timestamp > $1.timestamp }
+            guard let index = sortedItems.firstIndex(where: { $0.id == itemID }) else { return [] }
+            let lowerBound = max(0, index - 100)
+            let upperBound = min(sortedItems.count, index + 101)
+            return Array(sortedItems[lowerBound..<upperBound])
+        }
+        guard let db = databaseManager else { return [] }
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(returning: db.loadTimelineWindow(around: itemID, radius: 100))
@@ -210,7 +275,8 @@ class ClipboardHistoryStore: ObservableObject {
     }
 
     func loadTimelinePageAsync(olderThan cursor: ClipboardItem?, limit: Int = 100) async -> [ClipboardItem] {
-        let db = databaseManager
+        if isDemoMode { return demoTimelinePage(olderThan: cursor, limit: limit) }
+        guard let db = databaseManager else { return [] }
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(returning: db.loadTimelinePage(olderThan: cursor, limit: limit))
@@ -219,7 +285,8 @@ class ClipboardHistoryStore: ObservableObject {
     }
 
     func loadTimelinePageAsync(newerThan cursor: ClipboardItem?, limit: Int = 100) async -> [ClipboardItem] {
-        let db = databaseManager
+        if isDemoMode { return demoTimelinePage(newerThan: cursor, limit: limit) }
+        guard let db = databaseManager else { return [] }
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(returning: db.loadTimelinePage(newerThan: cursor, limit: limit))
@@ -227,10 +294,69 @@ class ClipboardHistoryStore: ObservableObject {
         }
     }
 
+    private func demoItems(
+        matching searchText: String,
+        sourceAppNames: Set<String>,
+        pinnedOnly: Bool,
+        useDateRange: Bool,
+        startDate: Date,
+        endDate: Date,
+        useTextLength: Bool,
+        minTextLength: Int,
+        maxTextLength: Int,
+        useUnlimitedMaxTextLength: Bool
+    ) -> [ClipboardItem] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerDate = min(startDate, endDate)
+        let upperDate = max(startDate, endDate)
+        let calendar = Calendar.current
+        let startOfDay = calendar.startOfDay(for: lowerDate)
+        let endOfDay = calendar.date(
+            byAdding: DateComponents(day: 1, second: -1),
+            to: calendar.startOfDay(for: upperDate)
+        ) ?? upperDate
+        let minimumLength = max(0, minTextLength)
+        let maximumLength = max(minimumLength, maxTextLength)
+
+        return items.filter { item in
+            if !sourceAppNames.isEmpty, !sourceAppNames.contains(item.sourceAppName ?? "") { return false }
+            if pinnedOnly && !item.isPinned { return false }
+            if useDateRange && !(startOfDay...endOfDay).contains(item.timestamp) { return false }
+            if !query.isEmpty && !itemMatchesSearch(item, query: query) { return false }
+
+            if useTextLength {
+                guard case .text(let text) = item.content,
+                      text.count >= minimumLength,
+                      useUnlimitedMaxTextLength || text.count <= maximumLength else {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    private func itemMatchesSearch(_ item: ClipboardItem, query: String) -> Bool {
+        guard case .text(let text) = item.content else { return false }
+        return text.localizedCaseInsensitiveContains(query)
+    }
+
+    private func demoTimelinePage(olderThan cursor: ClipboardItem?, limit: Int) -> [ClipboardItem] {
+        let sortedItems = items.sorted { $0.timestamp > $1.timestamp }
+        guard let cursor, let index = sortedItems.firstIndex(where: { $0.id == cursor.id }) else { return [] }
+        return Array(sortedItems.dropFirst(index + 1).prefix(max(1, limit)))
+    }
+
+    private func demoTimelinePage(newerThan cursor: ClipboardItem?, limit: Int) -> [ClipboardItem] {
+        let sortedItems = items.sorted { $0.timestamp > $1.timestamp }
+        guard let cursor, let index = sortedItems.firstIndex(where: { $0.id == cursor.id }) else { return [] }
+        return Array(sortedItems.prefix(index).suffix(max(1, limit)))
+    }
+
     // MARK: - Public Methods
 
     /// Adds a new item to the top of the history.
     func addItem(_ item: ClipboardItem) {
+        guard !isDemoMode, let databaseManager else { return }
         debugLogger.logFunctionEntry()
         debugLogger.log("Attempting to add item with ID: \(item.id)", level: .info)
         debugLogger.log("Item content: \(item.content)", level: .info)
@@ -265,6 +391,7 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Removes an item and moves it to archive
     func removeItem(withId id: UUID) {
+        guard !isDemoMode, let databaseManager else { return }
         debugLogger.logFunctionEntry()
         debugLogger.log("Attempting to remove item with ID: \(id)", level: .info)
         
@@ -292,6 +419,7 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Removes an item and moves it to archive (does NOT delete physical files)
     func removeItemAndCleanup(_ item: ClipboardItem, settingsStore: SettingsStore) {
+        guard !isDemoMode else { return }
         // Only move to archive, don't delete physical files yet
         // Physical files should only be deleted when:
         // 1. Item is permanently deleted from archive manually
@@ -304,6 +432,7 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Toggles pin status for an item
     func togglePin(for item: ClipboardItem) {
+        guard !isDemoMode, let databaseManager else { return }
         if let index = items.firstIndex(where: { $0.id == item.id }) {
             items[index].isPinned.toggle()
             databaseManager.updatePinnedStatus(itemId: item.id, isPinned: items[index].isPinned)
@@ -318,6 +447,7 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Pins an item
     func pinItem(withId id: UUID) {
+        guard !isDemoMode, let databaseManager else { return }
         if let index = items.firstIndex(where: { $0.id == id }) {
             items[index].isPinned = true
         }
@@ -329,6 +459,7 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Unpins an item
     func unpinItem(withId id: UUID) {
+        guard !isDemoMode, let databaseManager else { return }
         if let index = items.firstIndex(where: { $0.id == id }) {
             items[index].isPinned = false
         }
@@ -340,6 +471,7 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Clears all non-pinned items
     func clearNonPinnedItems() {
+        guard !isDemoMode, let databaseManager else { return }
         databaseManager.clearNonPinnedItems()
         items.removeAll { !$0.isPinned }
         refreshTotalItemCountIfNeeded(force: true)
@@ -348,6 +480,7 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Clears all items including pinned ones
     func clearAllItems() {
+        guard !isDemoMode, let databaseManager else { return }
         databaseManager.clearAllItems()
         items.removeAll()
         totalItemCount = 0
@@ -357,6 +490,7 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Unpins all items
     func unpinAllItems() {
+        guard !isDemoMode, let databaseManager else { return }
         for index in items.indices {
             items[index].isPinned = false
         }
@@ -368,6 +502,7 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Gets all archived (recently deleted) clipboard items
     func getArchivedItems() -> [ClipboardItem] {
+        guard let databaseManager else { return [] }
         debugLogger.logFunctionEntry()
         debugLogger.logArchiveOperation("Starting getArchivedItems", details: "Calling databaseManager.loadRecentlyDeletedItems()")
         
@@ -384,6 +519,7 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Restores an item from the archive back to active history
     func restoreFromArchive(_ itemId: UUID) {
+        guard !isDemoMode, let databaseManager else { return }
         databaseManager.restoreFromRecentlyDeleted(itemId)
         loadItemsFromDatabase() // Refresh the view
         print("ClipboardHistoryStore: Restored item \(itemId) from archive")
@@ -391,6 +527,7 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Permanently deletes an item from the archive
     func permanentlyDeleteFromArchive(_ itemId: UUID, settingsStore: SettingsStore) {
+        guard !isDemoMode, let databaseManager else { return }
         guard !itemId.uuidString.isEmpty else {
             print("ClipboardHistoryStore ERROR: Invalid UUID for permanent delete")
             return
@@ -410,6 +547,7 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Cleans up old archived items based on retention settings
     func cleanupOldArchivedItems(textRetentionDays: Int, attachmentRetentionDays: Int, settingsStore: SettingsStore) {
+        guard !isDemoMode, let databaseManager else { return }
         // Skip cleanup for "Never" values (-1)
         if textRetentionDays == -1 && attachmentRetentionDays == -1 {
             print("ClipboardHistoryStore: Both retention periods set to 'Never', skipping cleanup")
@@ -452,6 +590,7 @@ class ClipboardHistoryStore: ObservableObject {
     
     /// Exports a full backup as ZIP (SQLite DB + settings + attachments).
     func exportHistory(settingsStore: SettingsStore) {
+        guard !isDemoMode else { return }
         let progressWindow = ExportProgressWindowController()
         exportProgressWindowController = progressWindow
         progressWindow.update(status: "Preparing backup ...", progress: 0.01)
@@ -493,6 +632,7 @@ class ClipboardHistoryStore: ObservableObject {
     
     /// Restores a full Clipster ZIP backup or merges it into the current history.
     func importHistory(settingsStore: SettingsStore) {
+        guard !isDemoMode else { return }
         let openPanel = NSOpenPanel()
         openPanel.allowedContentTypes = [.zip]
         openPanel.canChooseFiles = true
@@ -528,6 +668,7 @@ class ClipboardHistoryStore: ObservableObject {
     }
 
     private func chooseImportMode(for preparedImport: BackupExportService.PreparedImport) {
+        guard !isDemoMode, let databaseManager else { return }
         exportProgressWindowController?.close()
         exportProgressWindowController = nil
         let settingsStore = self.settingsStore
@@ -562,7 +703,6 @@ class ClipboardHistoryStore: ObservableObject {
         exportProgressWindowController = progressWindow
 
         let backupService = backupExportService
-        let databaseManager = databaseManager
         let supportDirectoryURL = settingsStore.getSupportDirectoryURL()
         let settingsFileURL = settingsStore.getSettingsFileURL()
         let attachmentsDirectoryURL = supportDirectoryURL.appendingPathComponent("attachments", isDirectory: true)
@@ -599,6 +739,7 @@ class ClipboardHistoryStore: ObservableObject {
     }
 
     private func hasExistingUserData(settingsStore: SettingsStore) -> Bool {
+        guard let databaseManager else { return false }
         if databaseManager.hasStoredItems() { return true }
         if FileManager.default.fileExists(atPath: settingsStore.getSettingsFileURL().path) { return true }
         let attachmentsURL = settingsStore.getSupportDirectoryURL().appendingPathComponent("attachments", isDirectory: true)
