@@ -47,54 +47,22 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationSplitView {
-            // Sidebar with tabs
-            VStack(spacing: 0) {
-                // Header
-                VStack(spacing: 8) {
-                    Image(systemName: "gear.circle.fill")
-                        .font(.system(size: 32))
-                        .foregroundStyle(.blue.gradient)
-                    
-                    Text("Settings")
-                        .font(.title2)
-                        .fontWeight(.semibold)
-                }
-                .padding(.top, 20)
-                .padding(.bottom, 24)
-                
-                // Tab List
-                List(SettingsTab.allCases, selection: $selectedTab) { tab in
-                    HStack(spacing: 12) {
+            // Native sidebar with selectable category rows
+            List(selection: $selectedTab) {
+                ForEach(SettingsTab.allCases) { tab in
+                    HStack(spacing: 8) {
                         Image(systemName: tab.icon)
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundColor(tab.iconColor)
-                            .frame(width: 20)
-                        
-                        Text(tab.rawValue)
                             .font(.system(size: 14, weight: .medium))
-                        
-                        Spacer()
+                            .foregroundStyle(tab.iconColor)
+                            .frame(width: 18)
+                        Text(tab.rawValue)
                     }
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(selectedTab == tab ? Color.accentColor.opacity(0.1) : Color.clear)
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        selectedTab = tab
-                    }
+                    .tag(tab)
                 }
-                .listStyle(.sidebar)
-                .scrollContentBackground(.hidden)
-                
-                Spacer()
             }
-            .frame(minWidth: 240, maxWidth: 240)
-            .background(Color(NSColor.textBackgroundColor))
+            .listStyle(.sidebar)
+            .toolbar(removing: .sidebarToggle)
         } detail: {
-            // Main content area
             Group {
                 switch selectedTab {
                 case .general:
@@ -115,13 +83,13 @@ struct SettingsView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(NSColor.textBackgroundColor))
+            .background(Color(NSColor.windowBackgroundColor))
+            .navigationTitle(selectedTab.rawValue)
         }
         .navigationSplitViewStyle(.balanced)
-        .navigationSplitViewColumnWidth(min: 240, ideal: 240, max: 240)
+        .navigationSplitViewColumnWidth(min: 200, ideal: 210, max: 260)
         .frame(width: 840, height: 600)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .navigationTitle("")
         .onChange(of: selectedTab) { _, newValue in
             debugLogger.log("SettingsView tab changed to \(newValue)", level: .info)
             if newValue == .archive {
@@ -145,62 +113,36 @@ struct SettingsView: View {
     @ViewBuilder
     private func generalSettingsView() -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                headerView(title: "General", subtitle: "Basic application settings", icon: "gear", iconColor: .blue)
-                
+            VStack(alignment: .leading, spacing: 20) {
                 settingsSection(title: "Startup Behavior") {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Toggle(isOn: $settings.launchAtLogin) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Launch at Login (Menu Bar only)")
-                                    .font(.body)
-                                    .fontWeight(.medium)
-                                Text("Start Clipster automatically at login as a Menu Bar app.")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                        .toggleStyle(SwitchToggleStyle(tint: .accentColor))
+                    VStack(alignment: .leading, spacing: 14) {
+                        toggleRow(
+                            title: "Launch at Login (Menu Bar only)",
+                            subtitle: "Start Clipster automatically at login as a Menu Bar app.",
+                            isOn: $settings.launchAtLogin
+                        )
 
-                        Toggle(isOn: $settings.startWithMainWindow) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Open main window on launch")
-                                    .font(.body)
-                                    .fontWeight(.medium)
-                                Text("Automatically show the Clipster window when the app starts")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                        .toggleStyle(SwitchToggleStyle(tint: .accentColor))
+                        toggleRow(
+                            title: "Open main window on launch",
+                            subtitle: "Automatically show the Clipster window when the app starts",
+                            isOn: $settings.startWithMainWindow
+                        )
                         
-                        Toggle(isOn: $settings.menuBarClickOpensMainWindow) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Menu Bar click opens main window")
-                                    .font(.body)
-                                    .fontWeight(.medium)
-                                Text("Click the menu bar icon to open the main window instead of the popover")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                        .toggleStyle(SwitchToggleStyle(tint: .accentColor))
+                        toggleRow(
+                            title: "Menu Bar click opens main window",
+                            subtitle: "Click the menu bar icon to open the main window instead of the popover",
+                            isOn: $settings.menuBarClickOpensMainWindow
+                        )
                     }
                 }
                 
                 settingsSection(title: "Keyboard Shortcuts") {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Toggle(isOn: $settings.enableGlobalShortcut) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Enable global shortcut")
-                                    .font(.body)
-                                    .fontWeight(.medium)
-                                Text("Press ⌥⌘V to manually capture clipboard content, bypassing blacklisted apps")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                        .toggleStyle(SwitchToggleStyle(tint: .accentColor))
+                    VStack(alignment: .leading, spacing: 14) {
+                        toggleRow(
+                            title: "Enable global shortcut",
+                            subtitle: "Press ⌥⌘V to manually capture clipboard content, bypassing blacklisted apps",
+                            isOn: $settings.enableGlobalShortcut
+                        )
                         
                         if settings.enableGlobalShortcut {
                             infoBox(text: "Use Option+Command+V to force-capture clipboard content from any app, including blacklisted ones")
@@ -209,96 +151,72 @@ struct SettingsView: View {
                 }
                 
                 settingsSection(title: "Text Content") {
-                    VStack(alignment: .leading, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 12) {
                             Text("Minimum text length")
-                                .font(.headline)
-                                .fontWeight(.medium)
+                            Spacer()
+                            TextField("Characters", value: $settings.minTextLength, formatter: NumberFormatter())
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 80)
                             
-                            HStack {
-                                TextField("Characters", value: $settings.minTextLength, formatter: NumberFormatter())
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(width: 80)
-                                
-                                Text("characters")
-                                    .foregroundColor(.secondary)
-                                
-                                Spacer()
-                            }
-                            
-                            Text("Only save text clips with at least this many characters. Set to 1 to save all text.")
-                                .font(.caption)
+                            Text("characters")
                                 .foregroundColor(.secondary)
                         }
+                        
+                        Text("Only save text clips with at least this many characters. Set to 1 to save all text.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
                 }
             }
-            .padding(24)
+            .padding(20)
         }
     }
     
     @ViewBuilder
     private func fileAttachmentsView() -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                headerView(title: "File Attachments", subtitle: "Configure how files are handled", icon: "doc.fill", iconColor: .green)
-                
+            VStack(alignment: .leading, spacing: 20) {
                 settingsSection(title: "Size Limits") {
-                    VStack(alignment: .leading, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 12) {
                             Text("Maximum file size")
-                                .font(.headline)
-                                .fontWeight(.medium)
+                            Spacer()
                             
-                            HStack(spacing: 12) {
-                                TextField("Size", value: $settings.maxFileSize, format: .number)
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(width: 100)
-                                
-                                Picker("Unit", selection: $settings.fileSizeUnit) {
-                                    ForEach(SettingsStore.FileSizeUnit.allCases, id: \.self) { unit in
-                                        Text(unit.displayName).tag(unit)
-                                    }
+                            TextField("Size", value: $settings.maxFileSize, format: .number)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 100)
+                            
+                            Picker("Unit", selection: $settings.fileSizeUnit) {
+                                ForEach(SettingsStore.FileSizeUnit.allCases, id: \.self) { unit in
+                                    Text(unit.displayName).tag(unit)
                                 }
-                                .pickerStyle(.segmented)
-                                .frame(width: 120)
-                                .onChange(of: settings.fileSizeUnit) { _, newUnit in
-                                    settings.maxFileSize = settings.convertFileSize(to: newUnit)
-                                }
-                                
-                                Spacer()
                             }
-                            
-                            infoBox(text: "Current limit: \(formatFileSize(bytes: settings.getFileSizeLimitInBytes()))")
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: 120)
+                            .onChange(of: settings.fileSizeUnit) { _, newUnit in
+                                settings.maxFileSize = settings.convertFileSize(to: newUnit)
+                            }
                         }
+                        
+                        infoBox(text: "Current limit: \(formatFileSize(bytes: settings.getFileSizeLimitInBytes()))")
                     }
                 }
                 
                 settingsSection(title: "Large File Handling") {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Toggle(isOn: $settings.symlinkLargeFiles) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Create symbolic links for large files")
-                                    .font(.body)
-                                    .fontWeight(.medium)
-                                Text("Files larger than the limit will be referenced by path instead of stored as data. Preview and drag & drop will still work.")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                        .toggleStyle(SwitchToggleStyle(tint: .accentColor))
+                    VStack(alignment: .leading, spacing: 14) {
+                        toggleRow(
+                            title: "Create symbolic links for large files",
+                            subtitle: "Files larger than the limit will be referenced by path instead of stored as data. Preview and drag & drop will still work.",
+                            isOn: $settings.symlinkLargeFiles
+                        )
                         
-                        Toggle(isOn: $settings.usePhysicalFileStorage) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Store files physically on disk")
-                                    .font(.body)
-                                    .fontWeight(.medium)
-                                Text("Files will be saved in the Application Support directory instead of being embedded as base64. When exporting, a zip file will be created containing both the JSON and the files.")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                        .toggleStyle(SwitchToggleStyle(tint: .accentColor))
+                        toggleRow(
+                            title: "Store files physically on disk",
+                            subtitle: "Files will be saved in the Application Support directory instead of being embedded as base64. When exporting, a zip file will be created containing both the JSON and the files.",
+                            isOn: $settings.usePhysicalFileStorage
+                        )
                     }
                 }
                 
@@ -306,83 +224,76 @@ struct SettingsView: View {
                     FileTypeRulesView(settingsStore: settings)
                 }
             }
-            .padding(24)
+            .padding(20)
         }
     }
     
     @ViewBuilder
     private func blacklistView() -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                headerView(title: "Application Blacklist", subtitle: "Block clipboard monitoring for specific apps", icon: "shield.fill", iconColor: .red)
-                
+            VStack(alignment: .leading, spacing: 20) {
                 settingsSection(title: "Blacklisted Applications") {
                     VStack(alignment: .leading, spacing: 16) {
                         Text("Clipster will ignore any items copied from these applications")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
 
-                        VStack(spacing: 12) {
-                            List(selection: $selection) {
-                                ForEach(settings.blacklistedAppIdentifiers, id: \.self) { id in
-                                    HStack(spacing: 12) {
-                                        Image(systemName: "app.fill")
-                                            .foregroundColor(.secondary)
-                                            .frame(width: 20)
-                                        Text(id)
-                                            .font(.system(.body, design: .monospaced))
-                                        Spacer()
-                                    }
-                                    .padding(.vertical, 4)
+                        List(selection: $selection) {
+                            ForEach(settings.blacklistedAppIdentifiers, id: \.self) { id in
+                                HStack(spacing: 12) {
+                                    Image(systemName: "app.fill")
+                                        .foregroundColor(.secondary)
+                                        .frame(width: 20)
+                                    Text(id)
+                                        .font(.system(.body, design: .monospaced))
+                                    Spacer()
                                 }
+                                .padding(.vertical, 4)
                             }
-                            .frame(minHeight: 200, maxHeight: 300)
-                            .background(Color(NSColor.textBackgroundColor))
-                            .cornerRadius(8)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
-                            )
-                            .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                                handleDrop(providers: providers)
-                            }
-
-                            HStack {
-                                Button(action: addApp) {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "plus.circle.fill")
-                                        Text("Add Application")
-                                    }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                
-                                Button(action: removeSelectedApp) {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "minus.circle.fill")
-                                        Text("Remove Selected")
-                                    }
-                                }
-                                .disabled(selection.isEmpty)
-                                .buttonStyle(.bordered)
-                                
-                                Spacer()
-                            }
-                            
-                            infoBox(text: "Drag & drop .app files from Finder or use the Add button to browse")
                         }
+                        .frame(minHeight: 200, maxHeight: 300)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 1)
+                        )
+                        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                            handleDrop(providers: providers)
+                        }
+
+                        HStack {
+                            Button(action: addApp) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "plus.circle.fill")
+                                    Text("Add Application")
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            
+                            Button(action: removeSelectedApp) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "minus.circle.fill")
+                                    Text("Remove Selected")
+                                }
+                            }
+                            .disabled(selection.isEmpty)
+                            .buttonStyle(.bordered)
+                            
+                            Spacer()
+                        }
+                        
+                        infoBox(text: "Drag & drop .app files from Finder or use the Add button to browse")
                     }
                 }
             }
-            .padding(24)
+            .padding(20)
         }
     }
     
     @ViewBuilder
     private func advancedView() -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                headerView(title: "Advanced", subtitle: "System and developer settings", icon: "wrench.and.screwdriver.fill", iconColor: .orange)
-                
+            VStack(alignment: .leading, spacing: 20) {
                 settingsSection(title: "Data Management") {
                     VStack(spacing: 16) {
                         advancedSettingRow(
@@ -442,15 +353,15 @@ struct SettingsView: View {
                 }
                 
                 settingsSection(title: "History Loading") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Initial recent items to load")
-                            .font(.headline)
-                            .fontWeight(.medium)
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 12) {
+                            Text("Initial recent items to load")
+                            Spacer()
+                            
                             Stepper(value: $settings.recentUnpinnedInitialLoadLimit, in: 50...5000, step: 50) {
                                 Text("\(settings.recentUnpinnedInitialLoadLimit) items")
                             }
-                            .frame(width: 240)
+                            .fixedSize()
                             
                             Button("Apply and Reload") {
                                 historyStore.refreshInitialLoad()
@@ -487,7 +398,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            .padding(24)
+            .padding(20)
         }
         .animation(nil, value: settings.recentUnpinnedInitialLoadLimit)
     }
@@ -495,9 +406,7 @@ struct SettingsView: View {
     @ViewBuilder
     private func optionalFeaturesView() -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                headerView(title: "Optional Features", subtitle: "Preview upcoming capabilities", icon: "sparkles", iconColor: .purple)
-
+            VStack(alignment: .leading, spacing: 20) {
                 settingsSection(title: "Window Titles — Coming Soon") {
                     VStack(alignment: .leading, spacing: 16) {
                         Text("Clipster can optionally save the title of the window a clip came from. This may help identify browser pages and documents. Window titles are not currently shown or searchable in Clipster.")
@@ -525,7 +434,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            .padding(24)
+            .padding(20)
         }
         .onAppear(perform: refreshScreenRecordingPermission)
     }
@@ -536,39 +445,44 @@ struct SettingsView: View {
     
     // MARK: - Helper Views
     
-    @ViewBuilder
-    private func headerView(title: String, subtitle: String, icon: String, iconColor: Color) -> some View {
+    /// Native settings row: label on the left, switch on the right.
+    private func toggleRow(title: String, subtitle: String? = nil, isOn: Binding<Bool>) -> some View {
         HStack(spacing: 16) {
-            Image(systemName: icon)
-                .font(.system(size: 32))
-                .foregroundColor(iconColor)
-            
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.largeTitle)
-                    .fontWeight(.bold)
-                Text(subtitle)
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
             }
             
-            Spacer()
+            Spacer(minLength: 24)
+            
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .fixedSize()
         }
     }
     
     @ViewBuilder
     private func settingsSection<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(title)
-                .font(.title2)
-                .fontWeight(.semibold)
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.secondary)
             
             content()
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(NSColor.controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 1)
+                )
         }
-        .padding(20)
-        .background(Color(NSColor.controlBackgroundColor))
-        .cornerRadius(12)
-        .shadow(color: .black.opacity(0.05), radius: 2, x: 0, y: 1)
     }
     
     @ViewBuilder
@@ -606,18 +520,14 @@ struct SettingsView: View {
     
     @ViewBuilder
     private func infoBox(text: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "info.circle.fill")
-                .foregroundColor(.blue)
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "info.circle")
+                .foregroundColor(.secondary)
                 .font(.caption)
             Text(text)
                 .font(.caption)
                 .foregroundColor(.secondary)
-            Spacer()
         }
-        .padding(12)
-        .background(Color.blue.opacity(0.1))
-        .cornerRadius(8)
     }
     
     @ViewBuilder
