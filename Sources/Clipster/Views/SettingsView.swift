@@ -140,13 +140,13 @@ struct SettingsView: View {
                 settingsSection(title: "Keyboard Shortcuts") {
                     VStack(alignment: .leading, spacing: 14) {
                         toggleRow(
-                            title: "Enable capture shortcut",
-                            subtitle: "Press ⌘⌃C to save the currently selected text as a new clip, even in blacklisted apps or when it is shorter than the minimum text length.",
+                            title: "Enable force capture shortcut",
+                            subtitle: "Press ⌘⌃C to save the current clipboard content as a new clip, bypassing blacklisted apps and the minimum text length.",
                             isOn: $settings.enableGlobalShortcut
                         )
 
                         if settings.enableGlobalShortcut {
-                            infoBox(text: "Captured selections go straight into the Clipster history — your clipboard content is left unchanged. Requires Accessibility permission (System Settings → Privacy & Security → Accessibility).")
+                            infoBox(text: "Force capture stores the current clipboard content just like a normal copy — with no minimum length check and even from blacklisted apps.")
                         }
                     }
                 }
