@@ -25,6 +25,7 @@ struct ContentView: View {
     @State private var useUnlimitedMaxTextLengthFilter: Bool = false
     @State private var isShowingAdvancedFilters: Bool = false
     @State private var draftSelectedSourceApps: Set<String> = []
+    @State private var draftAppSearchText: String = ""
     @State private var draftPinnedOnlyFilter: Bool = false
     @State private var draftUseDateRangeFilter: Bool = false
     @State private var draftStartDateFilter: Date = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
@@ -651,21 +652,59 @@ extension ContentView {
                                 .foregroundColor(.secondary)
                         }
 
-                        ForEach(filterAppMetadata, id: \.self) { appName in
-                            Toggle(
-                                appName,
-                                isOn: Binding(
-                                    get: { draftSelectedSourceApps.contains(appName) },
-                                    set: { isSelected in
-                                        if isSelected {
-                                            draftSelectedSourceApps.insert(appName)
-                                        } else {
-                                            draftSelectedSourceApps.remove(appName)
-                                        }
-                                    }
-                                )
-                            )
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundColor(.secondary)
+                            TextField("Search apps", text: $draftAppSearchText)
+                                .textFieldStyle(.plain)
+                            if !draftAppSearchText.isEmpty {
+                                Button {
+                                    draftAppSearchText = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundColor(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Clear app search")
+                            }
                         }
+                        .padding(8)
+                        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+
+                        let matchingApps = filterAppMetadata.filter {
+                            draftAppSearchText.isEmpty || $0.localizedCaseInsensitiveContains(draftAppSearchText)
+                        }
+
+                        ScrollView {
+                            if matchingApps.isEmpty {
+                                Text("No matching apps")
+                                    .foregroundColor(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.vertical, 8)
+                            } else {
+                                LazyVStack(alignment: .leading, spacing: 2) {
+                                    ForEach(matchingApps, id: \.self) { appName in
+                                        Toggle(
+                                            appName,
+                                            isOn: Binding(
+                                                get: { draftSelectedSourceApps.contains(appName) },
+                                                set: { isSelected in
+                                                    if isSelected {
+                                                        draftSelectedSourceApps.insert(appName)
+                                                    } else {
+                                                        draftSelectedSourceApps.remove(appName)
+                                                    }
+                                                }
+                                            )
+                                        )
+                                        .toggleStyle(.checkbox)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .frame(height: max(36, min(CGFloat(matchingApps.count) * 28, 180)))
+                        .border(Color.secondary.opacity(0.2), width: 1)
                     }
                 }
 
@@ -740,7 +779,7 @@ extension ContentView {
             }
             .formStyle(.grouped)
             .frame(minWidth: 560, minHeight: 520)
-            .navigationTitle("Filters")
+            .navigationTitle("Filter")
             .onChange(of: draftMinTextLengthFilter) { _, _ in
                 normalizeDraftTextLengthBounds()
             }

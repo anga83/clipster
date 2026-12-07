@@ -12,6 +12,7 @@ struct ClipsterApp: App {
     @State private var isMainWindowOpen = false
 
     init() {
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 0.3])
         let settings = SettingsStore()
         _settingsStore = StateObject(wrappedValue: settings)
         _historyStore = StateObject(wrappedValue: ClipboardHistoryStore(settingsStore: settings))
