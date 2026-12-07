@@ -61,6 +61,7 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.sidebar)
+            .contentMargins(.top, 12, for: .scrollContent)
             .toolbar(removing: .sidebarToggle)
         } detail: {
             Group {
@@ -83,7 +84,7 @@ struct SettingsView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(NSColor.windowBackgroundColor))
+            .background(.ultraThinMaterial)
             .navigationTitle(selectedTab.rawValue)
         }
         .navigationSplitViewStyle(.balanced)
