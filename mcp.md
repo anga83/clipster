@@ -7,7 +7,11 @@ The token grants access to clipboard history, which may contain sensitive inform
 ## Tools
 
 - `get_latest_item`: returns the newest history item; no arguments.
-- `list_items`: returns items newest first. Optional arguments: `appName` (exact application name), `bundleId` (exact bundle identifier), `from` and `to` (inclusive ISO 8601 timestamps), `limit` (1–100, default 50), and `cursor`. To retrieve the next page, pass the previous result's `nextCursor` as `cursor` with the same filters.
+- `list_items`: returns items newest first. Optional arguments: `appName` (exact application name), `bundleId` (exact bundle identifier), `from` and `to` (inclusive ISO 8601 timestamps), `limit` (1–100, default 50), `cursor`, `pinnedOnly` (boolean), and `searchTerms` (array of non-empty strings). Every search term must occur in the text or URL; SQLite LIKE matches ASCII case-insensitively and treats non-ASCII case sensitively. Matching is literal substring matching. To retrieve the next page, pass the previous result's `nextCursor` as `cursor` with the same filters.
+
+- `history_statistics`: returns `total`, `byApp` and `byDayUTC` counts. Optional `from` and `to` are inclusive ISO 8601 timestamps. Missing application names are returned as null. Days are UTC.
+
+Tools are discoverable using `tools/list`. The list description explains how to follow `nextCursor`; clients must actually follow it to retrieve all results. Pagination is not a snapshot: changes while paging can affect results.
 
 Items include text or file metadata, timestamp, source application, window title when available, and pin status. Binary attachment contents and archived items are not returned. Tool results contain JSON in their text content.
 
