@@ -1,6 +1,6 @@
 # Clipster MCP server
 
-Clipster can expose its clipboard history to a local MCP client over Streamable HTTP. Open **Settings → Optional Features**, enable **MCP Server**, and copy the bearer token shown there. Clipster must remain running. The server listens only on `http://127.0.0.1:38473/mcp` and is disabled by default.
+Clipster can expose its clipboard history to a local MCP client over Streamable HTTP. Open **Settings → Optional Features**, enable **MCP Server**, and copy the endpoint and bearer token shown there. Clipster must remain running. The server is disabled by default and listens only on `127.0.0.1`. It tries port 38473 first, then successive ports through 38572 if they are occupied. The port may change after a restart; update the client's endpoint if necessary. If all ports are occupied, settings show an error.
 
 The token grants access to clipboard history, which may contain sensitive information. Keep it private and disable the server when access is not needed. Configure an MCP client for Streamable HTTP using the endpoint above and the header `Authorization: Bearer <TOKEN>`. The server supports MCP protocol version `2025-03-26`.
 
@@ -17,7 +17,7 @@ Items include text or file metadata, timestamp, source application, window title
 
 ## Example request
 
-Replace `<TOKEN>` with the token displayed in settings. This requests the newest 10 items:
+Replace `<TOKEN>` with the token displayed in settings and use the endpoint shown there (port 38473 is only an example). This requests the newest 10 items:
 
 ```sh
 curl -sS http://127.0.0.1:38473/mcp \

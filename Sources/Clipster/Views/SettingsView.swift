@@ -416,7 +416,9 @@ struct SettingsView: View {
                         Text("Allows authorized local MCP clients to read clipboard history, which may contain sensitive information.").font(.caption).foregroundColor(.secondary)
                         if mcpEnabled {
                             Text("Status: \(mcpServer.status)")
-                            Text("Endpoint: \(MCPServer.endpoint)").textSelection(.enabled)
+                            if let endpoint = mcpServer.endpoint {
+                                Text("Endpoint: \(endpoint)").textSelection(.enabled)
+                            }
                             Text("Bearer token: \(mcpServer.token)").textSelection(.enabled).font(.caption)
                         }
                     }

@@ -6,8 +6,10 @@ import Combine
 /// Local, read-only MCP endpoint. Each connection handles one bounded HTTP request.
 final class MCPServer: ObservableObject {
     static let shared = MCPServer()
-    static let endpoint = "http://127.0.0.1:38473/mcp"
+    private static let firstPort: UInt16 = 38473
+    private static let lastPort: UInt16 = 38572
     @Published private(set) var status = "Stopped"
+    @Published private(set) var endpoint: String?
     private let databaseURL: URL
     init(databaseURL: URL? = nil) {
         self.databaseURL = databaseURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Clipster/clipster.db")
@@ -23,37 +25,55 @@ final class MCPServer: ObservableObject {
     }
     func start() {
         guard listener == nil else { return }
+        status = "Starting"
+        endpoint = nil
+        start(port: Self.firstPort, token: token)
+    }
+
+    private func start(port: UInt16, token: String) {
         do {
             let parameters = NWParameters.tcp
-            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: 38473)
+            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
             let listener = try NWListener(using: parameters)
             self.listener = listener
-            let secret = token
-            listener.stateUpdateHandler = { [weak self] state in
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
                 DispatchQueue.main.async {
+                    guard let self, let listener, self.listener === listener else { return }
                     switch state {
-                    case .ready: self?.status = "Running"
-                    case .failed(let error): self?.status = "Error: \(error.localizedDescription)"; self?.listener = nil
+                    case .ready:
+                        self.endpoint = "http://127.0.0.1:\(port)/mcp"
+                        self.status = "Running"
+                    case .waiting(let error), .failed(let error):
+                        if case .posix(.EADDRINUSE) = error, port < Self.lastPort {
+                            self.listener = nil
+                            listener.cancel()
+                            self.start(port: port + 1, token: token)
+                        } else {
+                            self.endpoint = nil
+                            self.status = "Error: \(error.localizedDescription)"
+                            self.listener = nil
+                            listener.cancel()
+                        }
                     default: break
                     }
                 }
             }
             listener.newConnectionHandler = { [weak self] connection in
                 connection.start(queue: self?.queue ?? .global())
-                self?.receive(connection, buffer: Data(), token: secret)
+                self?.receive(connection, buffer: Data(), token: token, port: port)
             }
             listener.start(queue: queue)
         } catch { status = "Error: \(error.localizedDescription)" }
     }
-    func stop() { listener?.cancel(); listener = nil; status = "Stopped" }
+    func stop() { listener?.cancel(); listener = nil; endpoint = nil; status = "Stopped" }
 
-    private func receive(_ connection: NWConnection, buffer: Data, token: String) {
+    private func receive(_ connection: NWConnection, buffer: Data, token: String, port: UInt16) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, complete, error in
             var buffer = buffer
             if let data { buffer.append(data) }
             guard buffer.count <= 1_048_576, error == nil else { connection.cancel(); return }
             guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else {
-                if complete { connection.cancel() } else { self?.receive(connection, buffer: buffer, token: token) }; return
+                if complete { connection.cancel() } else { self?.receive(connection, buffer: buffer, token: token, port: port) }; return
             }
             guard let header = String(data: buffer[..<end.lowerBound], encoding: .utf8) else { connection.cancel(); return }
             let lines = header.components(separatedBy: "\r\n")
@@ -64,9 +84,9 @@ final class MCPServer: ObservableObject {
             }
             guard headers["transfer-encoding"] == nil, let length = Int(headers["content-length"] ?? "0"), length >= 0, length <= 1_000_000 else { self?.reply(connection, status: 400, body: nil); return }
             let body = buffer[end.upperBound...]
-            if body.count < length { if complete { connection.cancel() } else { self?.receive(connection, buffer: buffer, token: token) }; return }
+            if body.count < length { if complete { connection.cancel() } else { self?.receive(connection, buffer: buffer, token: token, port: port) }; return }
             guard lines.first == "POST /mcp HTTP/1.1" else { self?.reply(connection, status: 405, body: nil); return }
-            guard headers["host"] == "127.0.0.1:38473", headers["origin"] == nil else { self?.reply(connection, status: 403, body: nil); return }
+            guard headers["host"] == "127.0.0.1:\(port)", headers["origin"] == nil else { self?.reply(connection, status: 403, body: nil); return }
             guard headers["authorization"] == "Bearer \(token)" else { self?.reply(connection, status: 401, body: nil); return }
             self?.handle(connection, data: Data(body.prefix(length)))
         }
