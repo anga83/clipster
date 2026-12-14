@@ -1,0 +1,26 @@
+# Clipster MCP server
+
+Clipster can expose its clipboard history to a local MCP client over Streamable HTTP. Open **Settings → Optional Features**, enable **MCP Server**, and copy the bearer token shown there. Clipster must remain running. The server listens only on `http://127.0.0.1:38473/mcp` and is disabled by default.
+
+The token grants access to clipboard history, which may contain sensitive information. Keep it private and disable the server when access is not needed. Configure an MCP client for Streamable HTTP using the endpoint above and the header `Authorization: Bearer <TOKEN>`. The server supports MCP protocol version `2025-03-26`.
+
+## Tools
+
+- `get_latest_item`: returns the newest history item; no arguments.
+- `list_items`: returns items newest first. Optional arguments: `appName` (exact application name), `bundleId` (exact bundle identifier), `from` and `to` (inclusive ISO 8601 timestamps), `limit` (1–100, default 50), and `cursor`. To retrieve the next page, pass the previous result's `nextCursor` as `cursor` with the same filters.
+
+Items include text or file metadata, timestamp, source application, window title when available, and pin status. Binary attachment contents and archived items are not returned. Tool results contain JSON in their text content.
+
+## Example request
+
+Replace `<TOKEN>` with the token displayed in settings. This requests the newest 10 items:
+
+```sh
+curl -sS http://127.0.0.1:38473/mcp \
+  -H 'Authorization: Bearer <TOKEN>' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_items","arguments":{"limit":10}}}'
+```
+
+For example, filter by application and time with arguments such as `{"appName":"Terminal","from":"2026-01-01T00:00:00Z","to":"2026-12-31T23:59:59Z","limit":10}`. MCP clients normally perform initialization and discover the tools automatically. The server also supports the MCP `initialize`, `ping`, `tools/list` and `tools/call` methods.

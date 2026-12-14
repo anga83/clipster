@@ -1,6 +1,6 @@
 # Clipster
 
-Clipster keeps a searchable history of text and files copied on your Mac. Use the menu bar popover for quick access or open the main window to search, filter and manage your history.
+Clipster is a lightweight, native macOS menu bar app built in Swift that keeps a searchable history of everything you copy — text and files — right in your menu bar. Use the popover for quick access or open the main window to search, filter and manage your history. Free and open source, with all data staying local on your Mac.
 
 ![Screenshot](./.github/demo.jpeg)
 
@@ -14,7 +14,7 @@ Clipster keeps a searchable history of text and files copied on your Mac. Use th
 - Recover recently deleted clips from the Archive and choose how long archived text and file attachments are retained.
 - Set a minimum text length, manage apps excluded from monitoring, and configure how file attachments are stored.
 - Export a ZIP backup of your database, settings and stored attachments, then restore it or merge its clips with existing history.
-- Optionally capture the current clipboard with **⌥⌘V**, including from an app on the blacklist.
+- Optionally capture the current clipboard with **⌘⌃C**, including from an app on the blacklist.
 
 ## Requirements
 
@@ -33,13 +33,15 @@ Clipster adds a paperclip icon to the menu bar. Click it to open your clipboard 
 
 ## MCP server
 
+See [mcp.md](mcp.md) for client setup and example requests.
+
 Enable **MCP Server** in Settings → Optional Features to let a local MCP client read clipboard history while Clipster is running. The server is disabled by default and listens only on `http://127.0.0.1:38473/mcp`. Copy the bearer token from the same settings pane and configure your client to send `Authorization: Bearer <token>` with its Streamable HTTP requests. Treat the token like a password: anyone with it can read your clipboard history. Disable the feature to stop access.
 
 The `get_latest_item` tool returns the latest item. `list_items` accepts optional `appName`, `bundleId`, `from` and `to` (ISO 8601 timestamps), `limit` (1–100, default 50) and `cursor`; pass `nextCursor` from a response as `cursor` to retrieve the next page. Results contain text and file metadata, but not attachment data or archived items. This server supports MCP protocol version 2025-03-26. Clients must support Streamable HTTP and custom authorization headers.
 
 ## Your data and privacy
 
-Clipboard history is stored locally in `~/Library/Application Support/Clipster/`. It is not uploaded by Clipster. This folder contains the SQLite history database, settings and (when configured) file attachments. Copied text and files can contain sensitive information; configure the application blacklist and retention settings to match your needs.
+Clipster is 100 % offline and works entirely on-device: no tracking, no telemetry, no analytics, no ads — and it never contacts a server. Clipboard history is stored locally in `~/Library/Application Support/Clipster/`. It is not uploaded by Clipster. This folder contains the SQLite history database, settings and (when configured) file attachments. Copied text and files can contain sensitive information; configure the application blacklist and retention settings to match your needs.
 
 ## Help and feedback
 
