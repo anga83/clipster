@@ -5,6 +5,8 @@ struct SettingsView: View {
     @EnvironmentObject var settings: SettingsStore
     @EnvironmentObject var historyStore: ClipboardHistoryStore
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("mcpEnabled") private var mcpEnabled = false
+    @ObservedObject private var mcpServer = MCPServer.shared
     @State private var selectedTab: SettingsTab = .general
     @State private var selection: Set<String> = []
     @State private var isShowingClearOptions: Bool = false
@@ -408,6 +410,17 @@ struct SettingsView: View {
     private func optionalFeaturesView() -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                settingsSection(title: "MCP Server") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Enable local MCP server", isOn: $mcpEnabled)
+                        Text("Allows authorized local MCP clients to read clipboard history, which may contain sensitive information.").font(.caption).foregroundColor(.secondary)
+                        if mcpEnabled {
+                            Text("Status: \(mcpServer.status)")
+                            Text("Endpoint: \(MCPServer.endpoint)").textSelection(.enabled)
+                            Text("Bearer token: \(mcpServer.token)").textSelection(.enabled).font(.caption)
+                        }
+                    }
+                }
                 settingsSection(title: "Window Titles — Coming Soon") {
                     VStack(alignment: .leading, spacing: 16) {
                         Text("Clipster can optionally save the title of the window a clip came from. This may help identify browser pages and documents. Window titles are not currently shown or searchable in Clipster.")

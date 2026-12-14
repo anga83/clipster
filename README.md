@@ -31,6 +31,12 @@ The release DMG is currently unsigned. macOS may ask you to confirm the first la
 
 Clipster adds a paperclip icon to the menu bar. Click it to open your clipboard history. Enable **Menu Bar click opens main window** in Settings if you prefer the full window.
 
+## MCP server
+
+Enable **MCP Server** in Settings → Optional Features to let a local MCP client read clipboard history while Clipster is running. The server is disabled by default and listens only on `http://127.0.0.1:38473/mcp`. Copy the bearer token from the same settings pane and configure your client to send `Authorization: Bearer <token>` with its Streamable HTTP requests. Treat the token like a password: anyone with it can read your clipboard history. Disable the feature to stop access.
+
+The `get_latest_item` tool returns the latest item. `list_items` accepts optional `appName`, `bundleId`, `from` and `to` (ISO 8601 timestamps), `limit` (1–100, default 50) and `cursor`; pass `nextCursor` from a response as `cursor` to retrieve the next page. Results contain text and file metadata, but not attachment data or archived items. This server supports MCP protocol version 2025-03-26. Clients must support Streamable HTTP and custom authorization headers.
+
 ## Your data and privacy
 
 Clipboard history is stored locally in `~/Library/Application Support/Clipster/`. It is not uploaded by Clipster. This folder contains the SQLite history database, settings and (when configured) file attachments. Copied text and files can contain sensitive information; configure the application blacklist and retention settings to match your needs.

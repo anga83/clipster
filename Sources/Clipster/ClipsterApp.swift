@@ -7,6 +7,7 @@ struct ClipsterApp: App {
     @StateObject private var historyStore: ClipboardHistoryStore
     @StateObject private var timelineNavigation = TimelineNavigationCoordinator()
     @Environment(\.openWindow) private var openWindow
+    @AppStorage("mcpEnabled") private var mcpEnabled = false
     @State private var clipboardMonitor: ClipboardMonitor?
     @State private var globalShortcutService: GlobalShortcutService?
     @State private var isMainWindowOpen = false
@@ -77,6 +78,7 @@ struct ClipsterApp: App {
             }
             .buttonStyle(PlainButtonStyle())
             .onAppear {
+                if !isDemoMode && mcpEnabled { MCPServer.shared.start() }
                 // Ensure services are running even when only menu bar is active
                 if !isDemoMode, clipboardMonitor == nil {
                     clipboardMonitor = ClipboardMonitor(historyStore: historyStore, settingsStore: settingsStore)
@@ -87,6 +89,10 @@ struct ClipsterApp: App {
                     globalShortcutService = GlobalShortcutService(historyStore: historyStore, settingsStore: settingsStore)
                     globalShortcutService?.startMonitoring()
                 }
+            }
+            .onChange(of: mcpEnabled) { enabled in
+                guard !isDemoMode else { return }
+                if enabled { MCPServer.shared.start() } else { MCPServer.shared.stop() }
             }
             .onChange(of: settingsStore.enableGlobalShortcut) { enabled in
                 guard !isDemoMode else { return }
