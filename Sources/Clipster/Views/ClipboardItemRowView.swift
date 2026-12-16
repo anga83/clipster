@@ -16,6 +16,7 @@ struct ClipboardItemRowView: View {
 
     @State private var isHovering = false
     @State private var quickLookURL: URL?
+    @State private var formattedError: String?
 
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -108,6 +109,9 @@ struct ClipboardItemRowView: View {
             }
         }
         .quickLookPreview($quickLookURL)
+        .alert("Unable to handle formatted text", isPresented: Binding(
+            get: { formattedError != nil }, set: { if !$0 { formattedError = nil } }
+        )) { Button("OK") { formattedError = nil } } message: { Text(formattedError ?? "") }
     }
 
     @ViewBuilder
@@ -121,6 +125,14 @@ struct ClipboardItemRowView: View {
         if item.formattedContent != nil {
             Button("Copy formatted") {
                 copyFormattedItemToClipboard()
+            }
+            Button("Show formatted text") {
+                showFormattedText()
+            }
+            if let data = item.formattedContent, FormattedClip.isHTML(data) {
+                Button("Save formatted text…") {
+                    saveFormattedHTML(data)
+                }
             }
         }
 
@@ -185,11 +197,11 @@ struct ClipboardItemRowView: View {
 
     private func copyFormattedItemToClipboard() {
         guard !isReadOnly else { return }
-        guard case .text(let string) = item.content, let rtfData = item.formattedContent else { return }
+        guard case .text(let string) = item.content, let formattedData = item.formattedContent else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(string, forType: .string)
-        pasteboard.setData(rtfData, forType: .rtf)
+        pasteboard.setData(FormattedClip.payload(formattedData), forType: FormattedClip.isHTML(formattedData) ? .html : .rtf)
         NotificationCenter.default.post(
             name: .clipsterDidWritePasteboard,
             object: nil,
@@ -197,6 +209,31 @@ struct ClipboardItemRowView: View {
         )
     }
     
+    private func showFormattedText() {
+        guard let data = item.formattedContent else { return }
+        let ext = FormattedClip.isHTML(data) ? "html" : "rtf"
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clipster-formatted-\(item.id.uuidString).\(ext)")
+        do {
+            try FormattedClip.payload(data).write(to: url, options: .atomic)
+            quickLookURL = url
+        } catch {
+            formattedError = error.localizedDescription
+        }
+    }
+
+    private func saveFormattedHTML(_ data: Data) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.html]
+        panel.nameFieldStringValue = "Clip.html"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try FormattedClip.payload(data).write(to: url, options: .atomic)
+        } catch {
+            formattedError = error.localizedDescription
+        }
+    }
+
     private func createTemporaryFileProvider(url: URL, data: Data) -> NSItemProvider {
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(url.lastPathComponent)
         

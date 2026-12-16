@@ -8,6 +8,17 @@ enum ClipboardContent: Codable, Equatable {
     // Future cases could include: .image(Data)
 }
 
+/// HTML is tagged inside the existing blob; untagged blobs are legacy RTF.
+enum FormattedClip {
+    private static let htmlMarker = Data("ClipsterHTML\0".utf8)
+
+    static func html(_ data: Data) -> Data { htmlMarker + data }
+    static func isHTML(_ data: Data) -> Bool { data.starts(with: htmlMarker) }
+    static func payload(_ data: Data) -> Data {
+        isHTML(data) ? Data(data.dropFirst(htmlMarker.count)) : data
+    }
+}
+
 /// A model representing a single item copied to the clipboard.
 struct ClipboardItem: Identifiable, Codable, Equatable {
     let id: UUID

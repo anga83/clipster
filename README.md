@@ -9,7 +9,7 @@ Clipster is a lightweight, native macOS menu bar app built in Swift that keeps a
 - Keeps a local history of copied text and file URLs.
 - Search and filter clips by text, source app, date, length and pinned status.
 - Jump from a search result to its chronological position in the main timeline, with nearby clips loaded on demand.
-- Click a clip to copy its plain text. For clips with rich text, choose **Copy formatted** from the context menu to preserve formatting such as colors, bold and italics.
+- Click a clip to copy its plain text. For clips with rich text, choose **Copy formatted** from the context menu to preserve formatting such as colors, bold and italics. HTML clips also retain links; use **Show formatted text** to preview them or **Save formatted text…** to export HTML.
 - Pin useful clips, preview or open file clips, and drag items into other apps.
 - Recover recently deleted clips from the Archive and choose how long archived text and file attachments are retained.
 - Set a minimum text length, manage apps excluded from monitoring, and configure how file attachments are stored.

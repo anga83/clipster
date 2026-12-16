@@ -156,7 +156,7 @@ class ClipboardMonitor {
             let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL]
             let url = urls?.first(where: { $0.isFileURL })
             let str = pasteboard.string(forType: .string)
-            let formatted = pasteboard.data(forType: .rtf) ?? pasteboard.data(forType: NSPasteboard.PasteboardType("public.rtf"))
+            let formatted = pasteboard.data(forType: .html).map(FormattedClip.html) ?? pasteboard.data(forType: .rtf)
             return (url, str, formatted)
         }
 

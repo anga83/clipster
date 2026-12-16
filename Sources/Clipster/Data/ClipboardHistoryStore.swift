@@ -364,7 +364,8 @@ class ClipboardHistoryStore: ObservableObject {
         // Avoid adding duplicates of the most recent item
         if let lastItem = items.first, 
            lastItem.content == item.content, 
-           lastItem.attachmentData == item.attachmentData {
+           lastItem.attachmentData == item.attachmentData,
+           lastItem.formattedContent == item.formattedContent {
             debugLogger.log("Skipping duplicate item", level: .info)
             debugLogger.logFunctionExit()
             return
