@@ -78,7 +78,17 @@ final class MenuBarShortcutService: ObservableObject {
                                  styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         panel.contentViewController = makeHistoryContent()
-        panel.center()
+        // Open on the screen containing the pointer, below its menu bar and
+        // inset from the right edge of the usable screen area.
+        let pointer = NSEvent.mouseLocation
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            let rightInset = min(120, max(24, visible.width * 0.08))
+            let x = max(visible.minX, visible.maxX - panel.frame.width - rightInset)
+            panel.setFrameTopLeftPoint(NSPoint(x: x, y: visible.maxY))
+        } else {
+            panel.center()
+        }
         historyPanel = panel
         warning = nil
         NSApp.activate(ignoringOtherApps: true)
