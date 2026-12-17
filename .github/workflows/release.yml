@@ -85,17 +85,11 @@ jobs:
           chmod +x "$APP_DIR/Contents/MacOS/Clipster"
           cp Sources/Clipster/Resources/Info.plist "$APP_DIR/Contents/Info.plist"
 
-          xcrun --sdk macosx actool \
-            --compile "$APP_DIR/Contents/Resources" \
-            --platform macosx \
-            --minimum-deployment-target 15.0 \
-            --app-icon AppIcon \
-            --output-partial-info-plist "$RUNNER_TEMP/Clipster-assetcatalog-info.plist" \
-            Sources/Clipster/Resources/AppIcon.xcassets
+          cp Sources/Clipster/Resources/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
 
           plutil -lint "$APP_DIR/Contents/Info.plist"
-          test -f "$APP_DIR/Contents/Resources/Assets.car"
-          test -f "$APP_DIR/Contents/Resources/AppIcon.icns"
+          iconutil -c iconset "$APP_DIR/Contents/Resources/AppIcon.icns" -o "$RUNNER_TEMP/AppIcon.iconset"
+          test -f "$RUNNER_TEMP/AppIcon.iconset/icon_512x512@2x.png"
 
       - name: Create disk image
         if: steps.version.outputs.already_released == 'false'
