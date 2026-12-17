@@ -77,11 +77,19 @@ struct ClipsterApp: App {
                 }
             }) {
                 Image(systemName: "paperclip")
-                    .background(MenuBarButtonLocator().frame(width: 0, height: 0))
+
             }
             .buttonStyle(PlainButtonStyle())
             .onAppear {
-                if !isDemoMode { menuBarShortcut.start() }
+                if !isDemoMode {
+                    menuBarShortcut.configureHistory {
+                        ContentView(isPopover: true)
+                            .environmentObject(historyStore)
+                            .environmentObject(settingsStore)
+                            .environmentObject(timelineNavigation)
+                    }
+                    menuBarShortcut.start()
+                }
                 if !isDemoMode && mcpEnabled { MCPServer.shared.start() }
                 // Ensure services are running even when only menu bar is active
                 if !isDemoMode, clipboardMonitor == nil {

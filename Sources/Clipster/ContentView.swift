@@ -1081,6 +1081,7 @@ extension ContentView {
         if isPopover {
             // Keep the old behavior from v2.3: open window first, then close the menu popover.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                MenuBarShortcutService.shared.closeHistoryWindow()
                 for window in NSApp.windows where window.className.contains("MenuBarExtra") {
                     window.close()
                 }
@@ -1106,6 +1107,7 @@ extension ContentView {
         guard isPopover else { return }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            MenuBarShortcutService.shared.closeHistoryWindow()
             for window in NSApp.windows where window.className.contains("MenuBarExtra") {
                 window.close()
             }

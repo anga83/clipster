@@ -11,7 +11,7 @@ final class MenuBarShortcutService: ObservableObject {
     private var handler: EventHandlerRef?
     private var monitor: Any?
     private var started = false
-    private weak var statusButton: NSStatusBarButton?
+    private var historyPanel: NSPanel?
     private var previousApp: NSRunningApplication?
     private var workspaceObserver: NSObjectProtocol?
     @Published private(set) var shortcut: Shortcut?
@@ -60,19 +60,32 @@ final class MenuBarShortcutService: ObservableObject {
         if let shortcut, !register(shortcut) { warning = "This shortcut could not be registered. It may be used by another app or macOS." }
     }
 
-    func setStatusButton(_ button: NSStatusBarButton) { statusButton = button }
+    func configureHistory<Content: View>(@ViewBuilder content: () -> Content) {
+        guard historyPanel == nil else { return }
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 600),
+                            styleMask: [.titled, .closable, .resizable, .utilityWindow],
+                            backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.title = "Clipster"
+        panel.contentViewController = NSHostingController(rootView: content())
+        panel.center()
+        historyPanel = panel
+    }
 
     private func openPopover() {
-        guard let button = statusButton else {
-            warning = "The menu bar button is not available."
+        guard let panel = historyPanel else {
+            warning = "The history window is not ready yet."
             return
         }
         if let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             previousApp = app
         }
-        openingFromShortcut = true
-        DispatchQueue.main.async { button.performClick(nil) }
+        warning = nil
+        panel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
+
+    func closeHistoryWindow() { historyPanel?.close() }
 
     func restorePreviousApp() {
         guard let app = previousApp, !app.isTerminated else { return }
@@ -150,38 +163,5 @@ final class MenuBarShortcutService: ObservableObject {
         shortcut = nil
         warning = nil
         UserDefaults.standard.removeObject(forKey: defaultsKey)
-    }
-}
-
-/// Finds the native button hosting the SwiftUI menu bar label.
-struct MenuBarButtonLocator: NSViewRepresentable {
-    func makeNSView(context: Context) -> LocatorView { LocatorView() }
-    func updateNSView(_ view: LocatorView, context: Context) { view.locate() }
-
-    final class LocatorView: NSView {
-        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); locate() }
-        func locate() {
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                var view: NSView? = self
-                while let current = view {
-                    if let button = current as? NSStatusBarButton {
-                        MenuBarShortcutService.shared.setStatusButton(button)
-                        return
-                    }
-                    view = current.superview
-                }
-                if let button = self.window?.contentView.flatMap(Self.findButton) {
-                    MenuBarShortcutService.shared.setStatusButton(button)
-                }
-            }
-        }
-        private static func findButton(_ view: NSView) -> NSStatusBarButton? {
-            if let button = view as? NSStatusBarButton { return button }
-            for subview in view.subviews {
-                if let button = findButton(subview) { return button }
-            }
-            return nil
-        }
     }
 }
