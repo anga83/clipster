@@ -11,6 +11,7 @@ class GlobalShortcutService {
     private let historyStore: ClipboardHistoryStore
     private let settingsStore: SettingsStore
     private var eventHandler: EventHandlerRef?
+    private var hotKeyRef: EventHotKeyRef?
     private let pasteboard = NSPasteboard.general
     
     // Shortcut: Command + Control + C
@@ -31,9 +32,8 @@ class GlobalShortcutService {
         }
         
         var eventSpec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: OSType(kEventHotKeyPressed))
-        let hotKeyID = EventHotKeyID(signature: fourCharCodeFrom("CLPS"), id: 1)
+        let hotKeyID = EventHotKeyID(signature: 0x434C5053, id: 1)
         
-        var hotKeyRef: EventHotKeyRef?
         let status = RegisterEventHotKey(
             shortcutKeyCode,
             shortcutModifiers,
@@ -51,6 +51,9 @@ class GlobalShortcutService {
         // Install event handler
         let callback: EventHandlerUPP = { (_, event, userData) -> OSStatus in
             guard let userData = userData else { return OSStatus(eventNotHandledErr) }
+            var identifier = EventHotKeyID()
+            guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &identifier) == noErr,
+                  identifier.signature == 0x434C5053, identifier.id == 1 else { return OSStatus(eventNotHandledErr) }
             let service = Unmanaged<GlobalShortcutService>.fromOpaque(userData).takeUnretainedValue()
             service.handleShortcut()
             return noErr
@@ -69,11 +72,13 @@ class GlobalShortcutService {
             print("✅ Force capture shortcut ⌘⌃C registered successfully")
         } else {
             print("❌ Failed to install event handler: \(status2)")
+            if let hotKeyRef { UnregisterEventHotKey(hotKeyRef); self.hotKeyRef = nil }
         }
     }
     
     /// Stops monitoring for the force capture shortcut.
     func stopMonitoring() {
+        if let hotKeyRef { UnregisterEventHotKey(hotKeyRef); self.hotKeyRef = nil }
         if let handler = eventHandler {
             RemoveEventHandler(handler)
             eventHandler = nil

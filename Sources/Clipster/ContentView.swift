@@ -1102,13 +1102,14 @@ extension ContentView {
         historyStore.exportHistory(settingsStore: settingsStore)
     }
 
-    private func closePopoverIfNeeded() {
+    private func closePopoverIfNeeded(restorePreviousApp: Bool = false) {
         guard isPopover else { return }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             for window in NSApp.windows where window.className.contains("MenuBarExtra") {
                 window.close()
             }
+            if restorePreviousApp { MenuBarShortcutService.shared.restorePreviousApp() }
         }
     }
 
@@ -1168,6 +1169,7 @@ extension ContentView {
 
     private func installOptionShortcutMonitor() {
         guard isPopover, optionShortcutMonitor == nil else { return }
+        isOptionKeyDown = NSEvent.modifierFlags.contains(.option)
         optionShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
             let optionIsDown = event.modifierFlags.contains(.option)
             DispatchQueue.main.async { isOptionKeyDown = optionIsDown }
@@ -1181,6 +1183,7 @@ extension ContentView {
                   index < optionShortcutItems.count else { return event }
 
             Self.copyItemToPasteboard(optionShortcutItems[index])
+            closePopoverIfNeeded(restorePreviousApp: true)
             return nil
         }
     }

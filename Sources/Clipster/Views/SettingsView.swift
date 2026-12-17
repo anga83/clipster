@@ -7,6 +7,7 @@ struct SettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("mcpEnabled") private var mcpEnabled = false
     @ObservedObject private var mcpServer = MCPServer.shared
+    @ObservedObject private var menuBarShortcut = MenuBarShortcutService.shared
     @State private var selectedTab: SettingsTab = .general
     @State private var selection: Set<String> = []
     @State private var isShowingClearOptions: Bool = false
@@ -111,6 +112,10 @@ struct SettingsView: View {
         // Avoid any implicit animations on tab switching (mitigates UI hangs on Sequoia)
         .animation(nil, value: selectedTab)
         .transaction { txn in txn.animation = nil }
+        .onDisappear { menuBarShortcut.cancelRecording() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            menuBarShortcut.cancelRecording()
+        }
     }
     
     @ViewBuilder
@@ -141,6 +146,25 @@ struct SettingsView: View {
                 
                 settingsSection(title: "Keyboard Shortcuts") {
                     VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Open menu bar history")
+                                Spacer()
+                                Button(menuBarShortcut.isRecording ? "Press shortcut…" : (menuBarShortcut.shortcut?.display ?? "Record shortcut")) {
+                                    menuBarShortcut.beginRecording()
+                                }
+                                .frame(minWidth: 120)
+                                if menuBarShortcut.shortcut != nil {
+                                    Button("Clear") { menuBarShortcut.clearShortcut() }
+                                        .disabled(menuBarShortcut.isRecording)
+                                }
+                            }
+                            Text("Click the field and press a shortcut. Press Escape or click elsewhere to cancel.")
+                                .font(.caption).foregroundColor(.secondary)
+                            if let warning = menuBarShortcut.warning {
+                                Text(warning).font(.caption).foregroundColor(.orange)
+                            }
+                        }
                         toggleRow(
                             title: "Enable force capture shortcut",
                             subtitle: "Press ⌘⌃C to save the current clipboard content as a new clip, bypassing blacklisted apps and the minimum text length.",

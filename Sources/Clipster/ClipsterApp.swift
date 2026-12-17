@@ -6,6 +6,7 @@ struct ClipsterApp: App {
     @StateObject private var settingsStore: SettingsStore
     @StateObject private var historyStore: ClipboardHistoryStore
     @StateObject private var timelineNavigation = TimelineNavigationCoordinator()
+    @StateObject private var menuBarShortcut = MenuBarShortcutService.shared
     @Environment(\.openWindow) private var openWindow
     @AppStorage("mcpEnabled") private var mcpEnabled = false
     @State private var clipboardMonitor: ClipboardMonitor?
@@ -44,7 +45,7 @@ struct ClipsterApp: App {
     
     private var menuBarExtraScene: some Scene {
         MenuBarExtra {
-            if settingsStore.menuBarClickOpensMainWindow {
+            if settingsStore.menuBarClickOpensMainWindow && !menuBarShortcut.openingFromShortcut {
                 // Show a message that main window will open on click
                 VStack(spacing: 12) {
                     Image(systemName: "arrow.up.right.square")
@@ -67,17 +68,20 @@ struct ClipsterApp: App {
                     .environmentObject(historyStore)
                     .environmentObject(settingsStore)
                     .environmentObject(timelineNavigation)
+                    .onDisappear { menuBarShortcut.openingFromShortcut = false }
             }
         } label: {
             Button(action: {
-                if settingsStore.menuBarClickOpensMainWindow {
+                if settingsStore.menuBarClickOpensMainWindow && !menuBarShortcut.openingFromShortcut {
                     openMainWindow()
                 }
             }) {
                 Image(systemName: "paperclip")
+                    .background(MenuBarButtonLocator().frame(width: 0, height: 0))
             }
             .buttonStyle(PlainButtonStyle())
             .onAppear {
+                if !isDemoMode { menuBarShortcut.start() }
                 if !isDemoMode && mcpEnabled { MCPServer.shared.start() }
                 // Ensure services are running even when only menu bar is active
                 if !isDemoMode, clipboardMonitor == nil {
