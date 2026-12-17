@@ -15,7 +15,7 @@ Clipster is a lightweight, native macOS menu bar app built in Swift that keeps a
 - Set a minimum text length, manage apps excluded from monitoring, and configure how file attachments are stored.
 - Export a ZIP backup of your database, settings and stored attachments, then restore it or merge its clips with existing history.
 - Optionally capture the current clipboard with **⌘⌃C**, including from an app on the blacklist.
-- In Settings → General → Keyboard Shortcuts, record a global shortcut to open Quick Access. Its search field is focused automatically; press **⌥1** through **⌥7** to copy a displayed clip, or Escape to close the window. Quick Access closes when it loses focus. In the menu bar popover, hold Option to show the shortcuts.
+- In Settings → General → Keyboard Shortcuts, record a global shortcut to open Quick Access. Its search field is focused automatically; press **⌥1** through **⌥8** to copy a displayed clip, or Escape to close the window. Quick Access closes when it loses focus. The same settings let you use Command instead of Option for quick copy. In the menu bar popover, hold the chosen modifier to show shortcuts for the first seven clips.
 
 ## Requirements
 

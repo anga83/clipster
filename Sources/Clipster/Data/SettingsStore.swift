@@ -89,6 +89,10 @@ class SettingsStore: ObservableObject {
             saveToPlist()
         }
     }
+
+    @Published var useCommandForQuickCopy: Bool {
+        didSet { saveToPlist() }
+    }
     
     @Published var archiveAttachmentRetentionDays: Int {
         didSet {
@@ -132,6 +136,7 @@ class SettingsStore: ObservableObject {
         static let fileTypeTreatments = "fileTypeTreatments"
         static let usePhysicalFileStorage = "usePhysicalFileStorage"
         static let enableGlobalShortcut = "enableGlobalShortcut"
+        static let useCommandForQuickCopy = "useCommandForQuickCopy"
         static let archiveAttachmentRetentionDays = "archiveAttachmentRetentionDays"
         static let archiveTextRetentionDays = "archiveTextRetentionDays"
         static let minTextLength = "minTextLength"
@@ -172,6 +177,7 @@ class SettingsStore: ObservableObject {
         self.fileTypeTreatments = [:]
         self.usePhysicalFileStorage = true
         self.enableGlobalShortcut = true
+        self.useCommandForQuickCopy = false
         self.archiveAttachmentRetentionDays = 30 // Default to 30 days for attachments
         self.archiveTextRetentionDays = -1 // Default to "Never" for text clips
         self.minTextLength = 1 // Default to 1 character (save all text)
@@ -244,6 +250,7 @@ class SettingsStore: ObservableObject {
         self.menuBarClickOpensMainWindow = plist[Keys.menuBarClickOpensMainWindow] as? Bool ?? false
         self.usePhysicalFileStorage = plist[Keys.usePhysicalFileStorage] as? Bool ?? true
         self.enableGlobalShortcut = plist[Keys.enableGlobalShortcut] as? Bool ?? true
+        self.useCommandForQuickCopy = plist[Keys.useCommandForQuickCopy] as? Bool ?? false
         self.archiveAttachmentRetentionDays = plist[Keys.archiveAttachmentRetentionDays] as? Int ?? 30
         self.archiveTextRetentionDays = plist[Keys.archiveTextRetentionDays] as? Int ?? -1
         self.minTextLength = plist[Keys.minTextLength] as? Int ?? 1
@@ -278,6 +285,7 @@ class SettingsStore: ObservableObject {
             fileTypeTreatments = [:]
             usePhysicalFileStorage = true
             enableGlobalShortcut = true
+            useCommandForQuickCopy = false
             archiveAttachmentRetentionDays = 30
             archiveTextRetentionDays = -1
             minTextLength = 1
@@ -302,6 +310,7 @@ class SettingsStore: ObservableObject {
             Keys.fileTypeTreatments: treatmentsDict,
             Keys.usePhysicalFileStorage: usePhysicalFileStorage,
             Keys.enableGlobalShortcut: enableGlobalShortcut,
+            Keys.useCommandForQuickCopy: useCommandForQuickCopy,
             Keys.archiveAttachmentRetentionDays: archiveAttachmentRetentionDays,
             Keys.archiveTextRetentionDays: archiveTextRetentionDays,
             Keys.minTextLength: minTextLength,

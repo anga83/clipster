@@ -65,7 +65,7 @@ struct ContentView: View {
     @State private var optionShortcutMonitor: Any?
 
     private var optionShortcutItems: [ClipboardItem] {
-        (normalizedSearchText.isEmpty ? groupedItems.flatMap(\.items) : filteredItems).prefix(7).map { $0 }
+        (normalizedSearchText.isEmpty ? groupedItems.flatMap(\.items) : filteredItems).prefix(isShortcutWindow ? 8 : 7).map { $0 }
     }
 
     private static let filteredExportDateFormatter: DateFormatter = {
@@ -165,6 +165,9 @@ struct ContentView: View {
             footerView
         }
         .frame(minWidth: 480, minHeight: isPopover ? 500 : 400)
+        .background {
+            if isShortcutWindow { QuickAccessBackground() }
+        }
         .onAppear {
             installOptionShortcutMonitor()
             if isShortcutWindow { DispatchQueue.main.async { searchFocused = true } }
@@ -491,6 +494,7 @@ struct ContentView: View {
             },
             optionShortcutIndex: isPopover ? shortcutIndex : nil,
             showOptionShortcut: isShortcutWindow || isOptionKeyDown,
+            shortcutUsesCommand: settingsStore.useCommandForQuickCopy,
             onCopy: isShortcutWindow ? { closePopoverIfNeeded(restorePreviousApp: true) } : nil
         )
         .id(item.id)
@@ -1180,20 +1184,23 @@ extension ContentView {
 
     private func installOptionShortcutMonitor() {
         guard isPopover, optionShortcutMonitor == nil else { return }
-        isOptionKeyDown = NSEvent.modifierFlags.contains(.option)
+        isOptionKeyDown = NSEvent.modifierFlags.contains(settingsStore.useCommandForQuickCopy ? .command : .option)
         optionShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
             if isShortcutWindow && !MenuBarShortcutService.shared.isHistoryWindow(event.window) { return event }
             if isShortcutWindow && event.type == .keyDown && event.keyCode == 53 {
                 closePopoverIfNeeded(restorePreviousApp: true)
                 return nil
             }
-            let optionIsDown = event.modifierFlags.contains(.option)
+            let modifier: NSEvent.ModifierFlags = settingsStore.useCommandForQuickCopy ? .command : .option
+            let otherModifier: NSEvent.ModifierFlags = settingsStore.useCommandForQuickCopy ? .option : .command
+            let optionIsDown = event.modifierFlags.contains(modifier)
             DispatchQueue.main.async { isOptionKeyDown = optionIsDown }
 
             guard event.type == .keyDown,
                   optionIsDown,
-                  !event.modifierFlags.contains(.command),
+                  !event.modifierFlags.contains(otherModifier),
                   !event.modifierFlags.contains(.control),
+                  !event.modifierFlags.contains(.shift),
                   !historyStore.isDemoMode,
                   let index = Self.optionDigitIndex(for: event.keyCode),
                   index < optionShortcutItems.count else { return event }
@@ -1221,6 +1228,7 @@ extension ContentView {
         case 23: return 4 // 5
         case 22: return 5 // 6
         case 26: return 6 // 7
+        case 28: return 7 // 8
         default: return nil
         }
     }
@@ -1240,6 +1248,18 @@ extension ContentView {
             userInfo: ["changeCount": pasteboard.changeCount]
         )
     }
+}
+
+private struct QuickAccessBackground: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .popover
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 // Helper modifier to conditionally apply list styles without type mismatch

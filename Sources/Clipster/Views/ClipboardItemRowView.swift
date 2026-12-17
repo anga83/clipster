@@ -12,6 +12,7 @@ struct ClipboardItemRowView: View {
     let onSelectionToggle: () -> Void
     var optionShortcutIndex: Int? = nil
     var showOptionShortcut = false
+    var shortcutUsesCommand = false
     var onCopy: (() -> Void)? = nil
     
     @EnvironmentObject private var settingsStore: SettingsStore
@@ -89,7 +90,7 @@ struct ClipboardItemRowView: View {
 
             if showOptionShortcut, let optionShortcutIndex {
                 HStack(spacing: 3) {
-                    Image(systemName: "option")
+                    Image(systemName: shortcutUsesCommand ? "command" : "option")
                     Text("\(optionShortcutIndex + 1)")
                 }
                 .font(.caption.monospacedDigit())

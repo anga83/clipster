@@ -166,6 +166,11 @@ struct SettingsView: View {
                             }
                         }
                         toggleRow(
+                            title: "Use Command for quick copy",
+                            subtitle: "Use ⌘1–⌘8 instead of ⌥1–⌥8 in Quick Access. The menu bar uses the same modifier for its first seven items.",
+                            isOn: $settings.useCommandForQuickCopy
+                        )
+                        toggleRow(
                             title: "Enable force capture shortcut",
                             subtitle: "Press ⌘⌃C to save the current clipboard content as a new clip, bypassing blacklisted apps and the minimum text length.",
                             isOn: $settings.enableGlobalShortcut

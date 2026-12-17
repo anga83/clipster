@@ -77,6 +77,8 @@ final class MenuBarShortcutService: ObservableObject {
         let panel = HistoryPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 600),
                                  styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
         panel.contentViewController = makeHistoryContent()
         let pointer = NSEvent.mouseLocation
         let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main
