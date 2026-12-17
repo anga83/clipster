@@ -78,21 +78,24 @@ final class MenuBarShortcutService: ObservableObject {
                                  styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         panel.contentViewController = makeHistoryContent()
-        // Open on the screen containing the pointer, below its menu bar and
-        // inset from the right edge of the usable screen area.
         let pointer = NSEvent.mouseLocation
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main {
-            let visible = screen.visibleFrame
-            let rightInset = min(120, max(24, visible.width * 0.08))
-            let x = max(visible.minX, visible.maxX - panel.frame.width - rightInset)
-            panel.setFrameTopLeftPoint(NSPoint(x: x, y: visible.maxY))
-        } else {
-            panel.center()
-        }
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main
         historyPanel = panel
         warning = nil
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+        // SwiftUI can resize its hosting window when it first lays out. Set the
+        // final frame after that layout, using the visible screen coordinates.
+        DispatchQueue.main.async { [weak self, weak panel] in
+            guard let self, let panel, self.historyPanel === panel, let screen else { return }
+            panel.contentView?.layoutSubtreeIfNeeded()
+            let visible = screen.visibleFrame
+            let width = min(480, visible.width)
+            let height = min(600, visible.height)
+            let desiredX = visible.minX + visible.width * 0.7 - width / 2
+            let x = min(max(desiredX, visible.minX), visible.maxX - width)
+            panel.setFrame(NSRect(x: x, y: visible.maxY - height, width: width, height: height), display: true)
+        }
     }
 
     func isHistoryWindow(_ window: NSWindow?) -> Bool { window === historyPanel }
