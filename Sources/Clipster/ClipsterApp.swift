@@ -83,7 +83,7 @@ struct ClipsterApp: App {
             .onAppear {
                 if !isDemoMode {
                     menuBarShortcut.configureHistory {
-                        ContentView(isPopover: true)
+                        ContentView(isPopover: true, isShortcutWindow: true)
                             .environmentObject(historyStore)
                             .environmentObject(settingsStore)
                             .environmentObject(timelineNavigation)

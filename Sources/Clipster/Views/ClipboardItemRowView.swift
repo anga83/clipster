@@ -12,6 +12,7 @@ struct ClipboardItemRowView: View {
     let onSelectionToggle: () -> Void
     var optionShortcutIndex: Int? = nil
     var showOptionShortcut = false
+    var onCopy: (() -> Void)? = nil
     
     @EnvironmentObject private var settingsStore: SettingsStore
     @EnvironmentObject private var historyStore: ClipboardHistoryStore
@@ -205,6 +206,7 @@ struct ClipboardItemRowView: View {
             object: nil,
             userInfo: ["changeCount": pasteboard.changeCount]
         )
+        onCopy?()
     }
 
     private func copyFormattedItemToClipboard() {
@@ -219,6 +221,7 @@ struct ClipboardItemRowView: View {
             object: nil,
             userInfo: ["changeCount": pasteboard.changeCount]
         )
+        onCopy?()
     }
     
     private func showFormattedText() {

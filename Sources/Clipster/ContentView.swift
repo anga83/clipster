@@ -11,6 +11,9 @@ struct ContentView: View {
 
     /// Determines if the view is in a popover, which affects UI elements like the settings menu.
     let isPopover: Bool
+    var isShortcutWindow = false
+    @FocusState private var searchFocused: Bool
+    @State private var completedSearchText = ""
 
     @State private var isShowingClearOptions: Bool = false
     @State private var searchText: String = ""
@@ -103,7 +106,7 @@ struct ContentView: View {
     }
 
     private var filteredItems: [ClipboardItem] {
-        let sourceItems = timelineItems ?? (shouldUseDatabaseQuery ? queriedItems : baseItems)
+        let sourceItems = timelineItems ?? (shouldUseDatabaseQuery ? (isShortcutWindow && completedSearchText != normalizedSearchText ? [] : queriedItems) : baseItems)
         return sourceItems.sorted(by: Self.timelineOrder)
     }
 
@@ -162,9 +165,12 @@ struct ContentView: View {
             footerView
         }
         .frame(minWidth: 480, minHeight: isPopover ? 500 : 400)
-        .onAppear { installOptionShortcutMonitor() }
+        .onAppear {
+            installOptionShortcutMonitor()
+            if isShortcutWindow { DispatchQueue.main.async { searchFocused = true } }
+        }
         .onDisappear { removeOptionShortcutMonitor() }
-        .searchable(text: $searchText, prompt: "Search History")
+        .modifier(HistorySearchModifier(searchText: $searchText, enabled: !isShortcutWindow))
         .sheet(isPresented: $isShowingClearOptions) {
             ClearHistoryOptionsView(historyStore: historyStore, settingsStore: settingsStore)
                 .presentationDetents([.height(520), .large])
@@ -381,6 +387,7 @@ struct ContentView: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundColor(.secondary)
                 TextField("Search History", text: $searchText)
+                    .focused($searchFocused)
                     .textFieldStyle(.roundedBorder)
                 if !searchText.isEmpty {
                     Button(action: { searchText = "" }) {
@@ -483,7 +490,8 @@ struct ContentView: View {
                 handleItemSelection(item.id)
             },
             optionShortcutIndex: isPopover ? shortcutIndex : nil,
-            showOptionShortcut: isOptionKeyDown
+            showOptionShortcut: isShortcutWindow || isOptionKeyDown,
+            onCopy: isShortcutWindow ? { closePopoverIfNeeded(restorePreviousApp: true) } : nil
         )
         .id(item.id)
         .onAppear {
@@ -994,6 +1002,7 @@ extension ContentView {
             )
             guard !Task.isCancelled, requestID == queryRequestID else { return }
             queriedItems = items
+            completedSearchText = queryText
             isRunningQuery = false
             pruneSelectionToVisibleItems(in: filteredItems)
         }
@@ -1173,6 +1182,11 @@ extension ContentView {
         guard isPopover, optionShortcutMonitor == nil else { return }
         isOptionKeyDown = NSEvent.modifierFlags.contains(.option)
         optionShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+            if isShortcutWindow && !MenuBarShortcutService.shared.isHistoryWindow(event.window) { return event }
+            if isShortcutWindow && event.type == .keyDown && event.keyCode == 53 {
+                closePopoverIfNeeded(restorePreviousApp: true)
+                return nil
+            }
             let optionIsDown = event.modifierFlags.contains(.option)
             DispatchQueue.main.async { isOptionKeyDown = optionIsDown }
 
@@ -1248,5 +1262,15 @@ struct ContentView_Previews: PreviewProvider {
         return ContentView(isPopover: true)
             .environmentObject(sampleStore)
             .environmentObject(settings)
+    }
+}
+
+private struct HistorySearchModifier: ViewModifier {
+    @Binding var searchText: String
+    let enabled: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled { content.searchable(text: $searchText, prompt: "Search History") }
+        else { content }
     }
 }

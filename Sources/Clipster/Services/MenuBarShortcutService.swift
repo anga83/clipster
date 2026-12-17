@@ -2,7 +2,7 @@ import AppKit
 import Carbon
 import SwiftUI
 
-/// Owns the configurable hotkey and the reference to SwiftUI's status button.
+/// Owns the configurable hotkey and its history window.
 final class MenuBarShortcutService: ObservableObject {
     static let shared = MenuBarShortcutService()
     private static let signature: OSType = 0x434C4D42
@@ -12,6 +12,7 @@ final class MenuBarShortcutService: ObservableObject {
     private var monitor: Any?
     private var started = false
     private var historyPanel: NSPanel?
+    private var makeHistoryContent: (() -> NSViewController)?
     private var previousApp: NSRunningApplication?
     private var workspaceObserver: NSObjectProtocol?
     @Published private(set) var shortcut: Shortcut?
@@ -60,32 +61,35 @@ final class MenuBarShortcutService: ObservableObject {
         if let shortcut, !register(shortcut) { warning = "This shortcut could not be registered. It may be used by another app or macOS." }
     }
 
-    func configureHistory<Content: View>(@ViewBuilder content: () -> Content) {
-        guard historyPanel == nil else { return }
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 600),
-                            styleMask: [.titled, .closable, .resizable, .utilityWindow],
-                            backing: .buffered, defer: false)
-        panel.isReleasedWhenClosed = false
-        panel.title = "Clipster"
-        panel.contentViewController = NSHostingController(rootView: content())
-        panel.center()
-        historyPanel = panel
+    func configureHistory<Content: View>(@ViewBuilder content: @escaping () -> Content) {
+        makeHistoryContent = { NSHostingController(rootView: content()) }
     }
 
     private func openPopover() {
-        guard let panel = historyPanel else {
+        guard let makeHistoryContent else {
             warning = "The history window is not ready yet."
             return
         }
         if let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             previousApp = app
         }
+        closeHistoryWindow()
+        let panel = HistoryPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 600),
+                                 styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.contentViewController = makeHistoryContent()
+        panel.center()
+        historyPanel = panel
         warning = nil
-        panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
     }
 
-    func closeHistoryWindow() { historyPanel?.close() }
+    func isHistoryWindow(_ window: NSWindow?) -> Bool { window === historyPanel }
+    func closeHistoryWindow() {
+        historyPanel?.close()
+        historyPanel = nil
+    }
 
     func restorePreviousApp() {
         guard let app = previousApp, !app.isTerminated else { return }
@@ -163,5 +167,15 @@ final class MenuBarShortcutService: ObservableObject {
         shortcut = nil
         warning = nil
         UserDefaults.standard.removeObject(forKey: defaultsKey)
+    }
+}
+
+private final class HistoryPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
+    override func resignKey() {
+        super.resignKey()
+        close()
     }
 }

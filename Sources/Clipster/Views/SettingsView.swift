@@ -148,7 +148,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text("Open menu bar history")
+                                Text("Open Quick Access")
                                 Spacer()
                                 Button(menuBarShortcut.isRecording ? "Press shortcut…" : (menuBarShortcut.shortcut?.display ?? "Record shortcut")) {
                                     menuBarShortcut.beginRecording()
@@ -159,7 +159,7 @@ struct SettingsView: View {
                                         .disabled(menuBarShortcut.isRecording)
                                 }
                             }
-                            Text("Click the field and press a shortcut. Press Escape or click elsewhere to cancel.")
+                            Text("Set a global shortcut to open Quick Access. Press Escape or click elsewhere to cancel recording.")
                                 .font(.caption).foregroundColor(.secondary)
                             if let warning = menuBarShortcut.warning {
                                 Text(warning).font(.caption).foregroundColor(.orange)
