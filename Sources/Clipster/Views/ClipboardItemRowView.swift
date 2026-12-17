@@ -10,6 +10,8 @@ struct ClipboardItemRowView: View {
     let isSelectionMode: Bool
     let isSelected: Bool
     let onSelectionToggle: () -> Void
+    var optionShortcutIndex: Int? = nil
+    var showOptionShortcut = false
     
     @EnvironmentObject private var settingsStore: SettingsStore
     @EnvironmentObject private var historyStore: ClipboardHistoryStore
@@ -83,6 +85,16 @@ struct ClipboardItemRowView: View {
             }
 
             Spacer()
+
+            if showOptionShortcut, let optionShortcutIndex {
+                HStack(spacing: 3) {
+                    Image(systemName: "option")
+                    Text("\(optionShortcutIndex + 1)")
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundColor(.secondary)
+                .padding(.top, 3)
+            }
 
             // Pin Icon
             if item.isPinned {

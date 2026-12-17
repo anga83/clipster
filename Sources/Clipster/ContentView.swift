@@ -58,6 +58,12 @@ struct ContentView: View {
     @State private var isSelectionMode: Bool = false
     @State private var selectedItems: Set<UUID> = []
     @State private var lastSelectedItem: UUID? = nil
+    @State private var isOptionKeyDown = false
+    @State private var optionShortcutMonitor: Any?
+
+    private var optionShortcutItems: [ClipboardItem] {
+        (normalizedSearchText.isEmpty ? groupedItems.flatMap(\.items) : filteredItems).prefix(7).map { $0 }
+    }
 
     private static let filteredExportDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -156,6 +162,8 @@ struct ContentView: View {
             footerView
         }
         .frame(minWidth: 480, minHeight: isPopover ? 500 : 400)
+        .onAppear { installOptionShortcutMonitor() }
+        .onDisappear { removeOptionShortcutMonitor() }
         .searchable(text: $searchText, prompt: "Search History")
         .sheet(isPresented: $isShowingClearOptions) {
             ClearHistoryOptionsView(historyStore: historyStore, settingsStore: settingsStore)
@@ -403,7 +411,7 @@ struct ContentView: View {
                                         .padding(.vertical, 4)
                                         .padding(.horizontal, 10)
                                     ForEach(group.items) { item in
-                                        itemRowView(for: item).padding(.horizontal, 6)
+                                        itemRowView(for: item, shortcutIndex: optionShortcutItems.firstIndex(where: { $0.id == item.id })).padding(.horizontal, 6)
                                     }
                                 }
                             } else {
@@ -412,7 +420,7 @@ struct ContentView: View {
                                     .padding(.vertical, 4)
                                     .padding(.horizontal, 10)
                                 ForEach(filteredItems) { item in
-                                    itemRowView(for: item).padding(.horizontal, 6)
+                                    itemRowView(for: item, shortcutIndex: optionShortcutItems.firstIndex(where: { $0.id == item.id })).padding(.horizontal, 6)
                                 }
                             }
                         }
@@ -456,7 +464,7 @@ struct ContentView: View {
     }
     
     @ViewBuilder
-    private func itemRowView(for item: ClipboardItem) -> some View {
+    private func itemRowView(for item: ClipboardItem, shortcutIndex: Int? = nil) -> some View {
         // Quiet debug: removed noisy per-row print that flooded the console
         ClipboardItemRowView(
             item: item,
@@ -473,7 +481,9 @@ struct ContentView: View {
             isSelected: selectedItems.contains(item.id),
             onSelectionToggle: {
                 handleItemSelection(item.id)
-            }
+            },
+            optionShortcutIndex: isPopover ? shortcutIndex : nil,
+            showOptionShortcut: isOptionKeyDown
         )
         .id(item.id)
         .onAppear {
@@ -1154,6 +1164,62 @@ extension ContentView {
         if historyStore.items.isEmpty {
             isSelectionMode = false
         }
+    }
+
+    private func installOptionShortcutMonitor() {
+        guard isPopover, optionShortcutMonitor == nil else { return }
+        optionShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+            let optionIsDown = event.modifierFlags.contains(.option)
+            DispatchQueue.main.async { isOptionKeyDown = optionIsDown }
+
+            guard event.type == .keyDown,
+                  optionIsDown,
+                  !event.modifierFlags.contains(.command),
+                  !event.modifierFlags.contains(.control),
+                  !historyStore.isDemoMode,
+                  let index = Self.optionDigitIndex(for: event.keyCode),
+                  index < optionShortcutItems.count else { return event }
+
+            Self.copyItemToPasteboard(optionShortcutItems[index])
+            return nil
+        }
+    }
+
+    private func removeOptionShortcutMonitor() {
+        if let optionShortcutMonitor {
+            NSEvent.removeMonitor(optionShortcutMonitor)
+            self.optionShortcutMonitor = nil
+        }
+        isOptionKeyDown = false
+    }
+
+    private static func optionDigitIndex(for keyCode: UInt16) -> Int? {
+        switch keyCode {
+        case 18: return 0 // 1
+        case 19: return 1 // 2
+        case 20: return 2 // 3
+        case 21: return 3 // 4
+        case 23: return 4 // 5
+        case 22: return 5 // 6
+        case 26: return 6 // 7
+        default: return nil
+        }
+    }
+
+    private static func copyItemToPasteboard(_ item: ClipboardItem) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        switch item.content {
+        case .text(let string):
+            pasteboard.setString(string, forType: .string)
+        case .fileURL(let url):
+            pasteboard.writeObjects([url as NSURL])
+        }
+        NotificationCenter.default.post(
+            name: .clipsterDidWritePasteboard,
+            object: nil,
+            userInfo: ["changeCount": pasteboard.changeCount]
+        )
     }
 }
 
