@@ -104,7 +104,7 @@ struct SearchFilterToken: Identifiable, Equatable {
 extension SearchQuery {
     /// A filter becomes a token only after a complete value and a trailing space.
     static func completedFilter(in input: String) -> (SearchFilterToken, Range<String.Index>)? {
-        let pattern = #"(?i)(?:^|\s)(app|date|datum):("[^"]+"|[^\s"]+)\s"#
+        let pattern = #"(?i)(?:^|\s)(app|date|datum):("[^"]+"|(?:letzte[nr]?|last|älter\s+als|aelter\s+als|older\s+than)\s+(?:\d+|zwei|drei|vier|two|three|four)\s+(?:tage[n]?|days?|wochen?|weeks?|monate[n]?|months?)|[^\s"]+)\s"#
         let regex = try! NSRegularExpression(pattern: pattern)
         for match in regex.matches(in: input, range: NSRange(input.startIndex..., in: input)) {
             guard let full = Range(match.range, in: input),

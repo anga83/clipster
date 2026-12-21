@@ -912,8 +912,22 @@ class DatabaseManager: @unchecked Sendable {
         startDate: Date?,
         endDate: Date?,
         minTextLength: Int?,
-        maxTextLength: Int?
+        maxTextLength: Int?,
+        cancellation: SearchCancellation? = nil
     ) -> [ClipboardItem] {
+        var readDB: OpaquePointer?
+        guard sqlite3_open_v2(dbURL.path, &readDB, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
+              let db = readDB else {
+            sqlite3_close(readDB)
+            return []
+        }
+        defer { sqlite3_close(db) }
+        if let cancellation {
+            sqlite3_progress_handler(db, 1000, { pointer in
+                guard let pointer else { return 0 }
+                return Unmanaged<SearchCancellation>.fromOpaque(pointer).takeUnretainedValue().isCancelled ? 1 : 0
+            }, Unmanaged.passUnretained(cancellation).toOpaque())
+        }
         enum QueryParameter {
             case text(String)
             case int(Int)
@@ -1000,7 +1014,7 @@ class DatabaseManager: @unchecked Sendable {
             }
         }
 
-        while sqlite3_step(statement) == SQLITE_ROW {
+        while cancellation?.isCancelled != true && sqlite3_step(statement) == SQLITE_ROW {
             if let item = createClipboardItemFromRowLight(statement: statement) {
                 items.append(item)
             }

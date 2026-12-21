@@ -13,7 +13,6 @@ struct ContentView: View {
     let isPopover: Bool
     var isShortcutWindow = false
     @FocusState private var searchFocused: Bool
-    @State private var completedSearchText = ""
     @State private var searchTokens: [SearchFilterToken] = []
 
     @State private var isShowingClearOptions: Bool = false
@@ -102,17 +101,14 @@ struct ContentView: View {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var querySignature: String {
-        searchTokens.map(\.expression).joined(separator: " ") + "|" + normalizedSearchText
-    }
-
     private var shouldUseDatabaseQuery: Bool {
         !normalizedSearchText.isEmpty || hasActiveFilters
     }
 
     private var filteredItems: [ClipboardItem] {
-        let sourceItems = timelineItems ?? (shouldUseDatabaseQuery ? (isShortcutWindow && !SearchQuery.hasPendingFilter(in: searchText) && completedSearchText != querySignature ? [] : queriedItems) : baseItems)
-        return sourceItems.sorted(by: Self.timelineOrder)
+        if let timelineItems { return timelineItems }
+        if shouldUseDatabaseQuery { return queriedItems }
+        return baseItems.sorted(by: Self.timelineOrder)
     }
 
     private static func timelineOrder(_ first: ClipboardItem, _ second: ClipboardItem) -> Bool {
@@ -446,6 +442,7 @@ struct ContentView: View {
     @ViewBuilder
     private var mainListView: some View {
         ScrollViewReader { proxy in
+            let shortcutIDs = optionShortcutItems.map(\.id)
             Group {
                 if isPopover {
                     // Use ScrollView + LazyVStack in menu bar to avoid NSTableView reentrancy and heavy list overhead
@@ -458,7 +455,7 @@ struct ContentView: View {
                                         .padding(.vertical, 4)
                                         .padding(.horizontal, 10)
                                     ForEach(group.items) { item in
-                                        itemRowView(for: item, shortcutIndex: optionShortcutItems.firstIndex(where: { $0.id == item.id })).padding(.horizontal, 6)
+                                        itemRowView(for: item, shortcutIndex: shortcutIDs.firstIndex(of: item.id)).padding(.horizontal, 6)
                                     }
                                 }
                             } else {
@@ -467,7 +464,7 @@ struct ContentView: View {
                                     .padding(.vertical, 4)
                                     .padding(.horizontal, 10)
                                 ForEach(filteredItems) { item in
-                                    itemRowView(for: item, shortcutIndex: optionShortcutItems.firstIndex(where: { $0.id == item.id })).padding(.horizontal, 6)
+                                    itemRowView(for: item, shortcutIndex: shortcutIDs.firstIndex(of: item.id)).padding(.horizontal, 6)
                                 }
                             }
                         }
@@ -560,7 +557,7 @@ struct ContentView: View {
             }
             .foregroundColor(.secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if shouldUseDatabaseQuery && isRunningQuery {
+        } else if shouldUseDatabaseQuery && isRunningQuery && filteredItems.isEmpty {
             VStack(spacing: 10) {
                 ProgressView()
                 Text("Filtering ...")
@@ -1023,12 +1020,12 @@ extension ContentView {
         queryTask?.cancel()
         queryRequestID += 1
         let requestID = queryRequestID
-        let rawQuery = querySignature
         let parsed = SearchQuery(searchTokens.map(\.expression).joined(separator: " "))
         let queryText = normalizedSearchText
         var sourceApps = selectedSourceApps
         if let app = parsed.app {
-            let matches = Set(filterAppMetadata.filter { $0.localizedCaseInsensitiveContains(app) })
+            let names = Set(filterAppMetadata + historyStore.items.compactMap(\.sourceAppName))
+            let matches = Set(names.filter { $0.localizedCaseInsensitiveContains(app) })
             sourceApps = sourceApps.isEmpty ? matches : sourceApps.intersection(matches)
             if sourceApps.isEmpty { sourceApps = ["__clipster_no_matching_source_app__"] }
         }
@@ -1054,8 +1051,24 @@ extension ContentView {
         let maxTextLength = maxTextLengthFilter
         let useUnlimitedMaxTextLength = useUnlimitedMaxTextLengthFilter
 
+        // Show matching preloaded clips immediately, then replace them with the complete database result.
+        queriedItems = historyStore.cachedItemsMatching(
+            matching: queryText,
+            sourceAppNames: sourceApps,
+            pinnedOnly: pinnedOnly,
+            useDateRange: useDateRange,
+            startDate: startDate,
+            endDate: endDate,
+            useTextLength: useTextLength,
+            minTextLength: minTextLength,
+            maxTextLength: maxTextLength,
+            useUnlimitedMaxTextLength: useUnlimitedMaxTextLength
+        ).sorted(by: Self.timelineOrder)
         isRunningQuery = true
         queryTask = Task {
+            do { try await Task.sleep(nanoseconds: 120_000_000) }
+            catch { return }
+            guard !Task.isCancelled, requestID == queryRequestID else { return }
             let items = await historyStore.queryHistoryForFiltersAsync(
                 searchText: queryText,
                 sourceAppNames: sourceApps,
@@ -1070,7 +1083,6 @@ extension ContentView {
             )
             guard !Task.isCancelled, requestID == queryRequestID else { return }
             queriedItems = items
-            completedSearchText = rawQuery
             isRunningQuery = false
             pruneSelectionToVisibleItems(in: filteredItems)
         }

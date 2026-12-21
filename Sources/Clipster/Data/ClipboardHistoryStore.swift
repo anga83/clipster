@@ -3,6 +3,14 @@ import Combine
 import AppKit
 import UniformTypeIdentifiers
 
+/// Shared between an asynchronous search task and its SQLite progress callback.
+final class SearchCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+    func cancel() { lock.lock(); cancelled = true; lock.unlock() }
+}
+
 /// Manages the collection of clipboard items using SQLite database.
 /// This class is an `ObservableObject` to allow SwiftUI views to react to its changes.
 @MainActor
@@ -171,7 +179,7 @@ class ClipboardHistoryStore: ObservableObject {
         useUnlimitedMaxTextLength: Bool
     ) -> [ClipboardItem] {
         if isDemoMode {
-            return demoItems(
+            return cachedItemsMatching(
                 matching: searchText,
                 sourceAppNames: sourceAppNames,
                 pinnedOnly: pinnedOnly,
@@ -242,8 +250,11 @@ class ClipboardHistoryStore: ObservableObject {
         let selectedApps = Array(sourceAppNames)
         guard let db = databaseManager else { return [] }
 
-        return await withCheckedContinuation { continuation in
+        let cancellation = SearchCancellation()
+        return await withTaskCancellationHandler {
+          await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
+                guard !cancellation.isCancelled else { continuation.resume(returning: []); return }
                 let items = db.queryClipboardItems(
                     searchText: normalizedSearchText,
                     sourceAppNames: selectedApps,
@@ -251,11 +262,16 @@ class ClipboardHistoryStore: ObservableObject {
                     startDate: useDateRange ? startOfDay : nil,
                     endDate: useDateRange ? endOfDay : nil,
                     minTextLength: useTextLength ? normalizedMinTextLength : nil,
-                    maxTextLength: useTextLength ? (useUnlimitedMaxTextLength ? nil : normalizedMaxTextLength) : nil
+                    maxTextLength: useTextLength ? (useUnlimitedMaxTextLength ? nil : normalizedMaxTextLength) : nil,
+                    cancellation: cancellation
                 )
-                continuation.resume(returning: items)
+                guard !cancellation.isCancelled else { continuation.resume(returning: []); return }
+                continuation.resume(returning: items.sorted {
+                    $0.timestamp == $1.timestamp ? $0.id.uuidString > $1.id.uuidString : $0.timestamp > $1.timestamp
+                })
             }
-        }
+          }
+        } onCancel: { cancellation.cancel() }
     }
 
     func loadTimelineWindowAsync(around itemID: UUID) async -> [ClipboardItem] {
@@ -294,7 +310,7 @@ class ClipboardHistoryStore: ObservableObject {
         }
     }
 
-    private func demoItems(
+    func cachedItemsMatching(
         matching searchText: String,
         sourceAppNames: Set<String>,
         pinnedOnly: Bool,
@@ -336,8 +352,16 @@ class ClipboardHistoryStore: ObservableObject {
     }
 
     private func itemMatchesSearch(_ item: ClipboardItem, query: String) -> Bool {
-        guard case .text(let text) = item.content else { return false }
-        return text.localizedCaseInsensitiveContains(query)
+        let value: String
+        switch item.content {
+        case .text(let text): value = text
+        case .fileURL(let url): value = url.absoluteString
+        }
+        // SQLite LIKE folds ASCII case but preserves case for non-ASCII characters.
+        func folded(_ text: String) -> Data {
+            Data(text.utf8.map { (65...90).contains($0) ? $0 + 32 : $0 })
+        }
+        return folded(value).range(of: folded(query)) != nil
     }
 
     private func demoTimelinePage(olderThan cursor: ClipboardItem?, limit: Int) -> [ClipboardItem] {
