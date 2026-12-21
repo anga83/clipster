@@ -993,20 +993,20 @@ extension ContentView {
             if sourceApps.isEmpty { sourceApps = ["__clipster_no_matching_source_app__"] }
         }
         let pinnedOnly = pinnedOnlyFilter
-        let useDateRange = useDateRangeFilter || parsed.date != nil
+        let useDateRange = useDateRangeFilter || parsed.dateRange != nil
         var startDate = startDateFilter
         var endDate = endDateFilter
-        if let date = parsed.date {
+        if let range = parsed.dateRange {
             if useDateRangeFilter {
                 let calendar = Calendar.current
-                let lower = max(calendar.startOfDay(for: min(startDate, endDate)), calendar.startOfDay(for: date))
-                let upper = min(calendar.startOfDay(for: max(startDate, endDate)), calendar.startOfDay(for: date))
+                let lower = max(calendar.startOfDay(for: min(startDate, endDate)), calendar.startOfDay(for: range.start))
+                let upper = min(calendar.startOfDay(for: max(startDate, endDate)), calendar.startOfDay(for: range.end))
                 if lower > upper { sourceApps = ["__clipster_no_matching_source_app__"] }
                 startDate = lower
                 endDate = upper
             } else {
-                startDate = date
-                endDate = date
+                startDate = range.start
+                endDate = range.end
             }
         }
         let useTextLength = useTextLengthFilter
