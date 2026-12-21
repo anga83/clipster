@@ -14,6 +14,7 @@ struct ContentView: View {
     var isShortcutWindow = false
     @FocusState private var searchFocused: Bool
     @State private var searchTokens: [SearchFilterToken] = []
+    @State private var selectedSearchTokenID: UUID?
 
     @State private var isShowingClearOptions: Bool = false
     @State private var searchText: String = ""
@@ -171,7 +172,7 @@ struct ContentView: View {
         }
         .onAppear {
             installOptionShortcutMonitor()
-            if isShortcutWindow { DispatchQueue.main.async { searchFocused = true } }
+            if isPopover { DispatchQueue.main.async { searchFocused = true } }
         }
         .onDisappear { removeOptionShortcutMonitor() }
         .modifier(HistorySearchModifier(searchText: $searchText, tokens: $searchTokens, enabled: !isShortcutWindow))
@@ -331,6 +332,7 @@ struct ContentView: View {
             handleTimelineNavigation(request)
         }
         .onChange(of: searchText) { _, value in
+            selectedSearchTokenID = nil
             if let (token, range) = SearchQuery.completedFilter(in: value) {
                 searchTokens.removeAll { $0.kind == token.kind }
                 searchTokens.append(token)
@@ -338,12 +340,19 @@ struct ContentView: View {
                     loadFilterMetadataForSheet()
                 }
                 searchText.replaceSubrange(range, with: " ")
+                if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    searchText = ""
+                }
                 return
             }
             handleAutomaticQueryUpdate()
         }
         .onChange(of: searchTokens) { _, _ in
+            selectedSearchTokenID = nil
             handleAutomaticQueryUpdate()
+        }
+        .onChange(of: searchFocused) { _, focused in
+            if !focused { selectedSearchTokenID = nil }
         }
         .onChange(of: filterAppMetadata) { _, _ in
             if searchTokens.contains(where: { $0.kind == "app" }) { handleAutomaticQueryUpdate() }
@@ -416,7 +425,8 @@ struct ContentView: View {
                         }
                         .font(.caption)
                         .padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
+                        .background(Color.accentColor.opacity(selectedSearchTokenID == token.id ? 0.4 : 0.15), in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(selectedSearchTokenID == token.id ? Color.accentColor : .clear, lineWidth: 1))
                     }
                     TextField("Search History", text: $searchText)
                         .focused($searchFocused)
@@ -1261,8 +1271,28 @@ extension ContentView {
     private func installOptionShortcutMonitor() {
         guard isPopover, optionShortcutMonitor == nil else { return }
         isOptionKeyDown = NSEvent.modifierFlags.contains(settingsStore.useCommandForQuickCopy ? .command : .option)
-        optionShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+        optionShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged, .leftMouseDown]) { event in
+            if event.type == .leftMouseDown {
+                selectedSearchTokenID = nil
+                return event
+            }
             if isShortcutWindow && !MenuBarShortcutService.shared.isHistoryWindow(event.window) { return event }
+            if event.type == .keyDown, searchFocused, event.window === NSApp.keyWindow {
+                let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+                if event.keyCode == 51, modifiers.isEmpty, searchText.isEmpty, let last = searchTokens.last {
+                    // A held key must not remove multiple filters; require two distinct presses.
+                    if !event.isARepeat {
+                        if selectedSearchTokenID == last.id {
+                            searchTokens.removeLast()
+                            selectedSearchTokenID = nil
+                        } else {
+                            selectedSearchTokenID = last.id
+                        }
+                    }
+                    return nil
+                }
+                selectedSearchTokenID = nil
+            }
             if isShortcutWindow && event.type == .keyDown && event.keyCode == 53 {
                 closePopoverIfNeeded(restorePreviousApp: true)
                 return nil
