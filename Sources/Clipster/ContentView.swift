@@ -27,7 +27,6 @@ struct ContentView: View {
     @State private var maxTextLengthFilter: Int = 1000
     @State private var useUnlimitedMaxTextLengthFilter: Bool = false
     @State private var isShowingAdvancedFilters: Bool = false
-    @State private var isShowingSearchDatePicker = false
     @State private var draftSelectedSourceApps: Set<String> = []
     @State private var draftAppSearchText: String = ""
     @State private var draftPinnedOnlyFilter: Bool = false
@@ -334,6 +333,9 @@ struct ContentView: View {
         .onChange(of: searchText) { _, _ in
             handleAutomaticQueryUpdate()
         }
+        .onChange(of: filterAppMetadata) { _, _ in
+            if !normalizedSearchText.isEmpty { handleAutomaticQueryUpdate() }
+        }
         .onChange(of: selectedSourceApps) { _, _ in
             handleAutomaticQueryUpdate()
         }
@@ -387,12 +389,11 @@ struct ContentView: View {
     
     @ViewBuilder
     private var searchBarView: some View {
-        VStack(alignment: .leading, spacing: 6) {
-          if isPopover {
+        if isPopover {
             HStack {
                 Image(systemName: "magnifyingglass")
                     .foregroundColor(.secondary)
-                TextField("Search History", text: $searchText)
+                TextField("Search History (app:Safari date:today)", text: $searchText)
                     .focused($searchFocused)
                     .textFieldStyle(.roundedBorder)
                 if !searchText.isEmpty {
@@ -405,67 +406,10 @@ struct ContentView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-          }
-            HStack {
-                Menu {
-                    Button("All Apps") { selectedSourceApps.removeAll() }
-                    Divider()
-                    ForEach(Array(Set(filterAppMetadata + sourceApps)).sorted(), id: \.self) { app in
-                        Button { toggleSourceAppFilter(app) } label: {
-                            if selectedSourceApps.contains(app) { Label(app, systemImage: "checkmark") }
-                            else { Text(app) }
-                        }
-                    }
-                } label: {
-                    Label(selectedSourceApps.isEmpty ? "App" : "App (\(selectedSourceApps.count))", systemImage: "app")
-                }
-                Menu {
-                    Button("Any Date") { useDateRangeFilter = false }
-                    Divider()
-                    Button("Today") { setSearchDateRange(daysAgo: 0) }
-                    Button("Yesterday") {
-                        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: Date()) ?? Date()
-                        startDateFilter = yesterday
-                        endDateFilter = yesterday
-                        useDateRangeFilter = true
-                    }
-                    Button("Last 7 Days") { setSearchDateRange(daysAgo: 6) }
-                    Button("Last 30 Days") { setSearchDateRange(daysAgo: 29) }
-                    Divider()
-                    Button("Custom Range…") { isShowingSearchDatePicker = true }
-                } label: {
-                    Label(useDateRangeFilter ? "Date: \(startDateFilter.formatted(date: .abbreviated, time: .omitted)) – \(endDateFilter.formatted(date: .abbreviated, time: .omitted))" : "Date", systemImage: "calendar")
-                }
-                .popover(isPresented: $isShowingSearchDatePicker) {
-                    VStack(alignment: .leading) {
-                        DatePicker("From", selection: $startDateFilter, displayedComponents: .date)
-                        DatePicker("To", selection: $endDateFilter, displayedComponents: .date)
-                        Button("Apply") {
-                            if startDateFilter > endDateFilter { swap(&startDateFilter, &endDateFilter) }
-                            useDateRangeFilter = true
-                            isShowingSearchDatePicker = false
-                        }
-                    }.padding()
-                }
-                if !selectedSourceApps.isEmpty || useDateRangeFilter {
-                    Button("Clear") { selectedSourceApps.removeAll(); useDateRangeFilter = false }
-                        .buttonStyle(.plain)
-                }
-                Spacer()
-            }
-            .controlSize(.small)
-            .padding(.horizontal, 10)
-            .padding(.bottom, 6)
+            .background(.bar.opacity(0.3))
         }
-        .background(.bar.opacity(0.3))
     }
 
-    private func setSearchDateRange(daysAgo: Int) {
-        endDateFilter = Date()
-        startDateFilter = Calendar.current.date(byAdding: .day, value: -daysAgo, to: endDateFilter) ?? endDateFilter
-        useDateRangeFilter = true
-    }
-    
     @ViewBuilder
     private var mainListView: some View {
         ScrollViewReader { proxy in
@@ -1039,12 +983,32 @@ extension ContentView {
         queryTask?.cancel()
         queryRequestID += 1
         let requestID = queryRequestID
-        let queryText = normalizedSearchText
-        let sourceApps = selectedSourceApps
+        let rawQuery = normalizedSearchText
+        let parsed = SearchQuery(rawQuery)
+        let queryText = parsed.text
+        var sourceApps = selectedSourceApps
+        if let app = parsed.app {
+            let matches = Set(filterAppMetadata.filter { $0.localizedCaseInsensitiveContains(app) })
+            sourceApps = sourceApps.isEmpty ? matches : sourceApps.intersection(matches)
+            if sourceApps.isEmpty { sourceApps = ["__clipster_no_matching_source_app__"] }
+        }
         let pinnedOnly = pinnedOnlyFilter
-        let useDateRange = useDateRangeFilter
-        let startDate = startDateFilter
-        let endDate = endDateFilter
+        let useDateRange = useDateRangeFilter || parsed.date != nil
+        var startDate = startDateFilter
+        var endDate = endDateFilter
+        if let date = parsed.date {
+            if useDateRangeFilter {
+                let calendar = Calendar.current
+                let lower = max(calendar.startOfDay(for: min(startDate, endDate)), calendar.startOfDay(for: date))
+                let upper = min(calendar.startOfDay(for: max(startDate, endDate)), calendar.startOfDay(for: date))
+                if lower > upper { sourceApps = ["__clipster_no_matching_source_app__"] }
+                startDate = lower
+                endDate = upper
+            } else {
+                startDate = date
+                endDate = date
+            }
+        }
         let useTextLength = useTextLengthFilter
         let minTextLength = minTextLengthFilter
         let maxTextLength = maxTextLengthFilter
@@ -1066,7 +1030,7 @@ extension ContentView {
             )
             guard !Task.isCancelled, requestID == queryRequestID else { return }
             queriedItems = items
-            completedSearchText = queryText
+            completedSearchText = rawQuery
             isRunningQuery = false
             pruneSelectionToVisibleItems(in: filteredItems)
         }
@@ -1350,7 +1314,7 @@ private struct HistorySearchModifier: ViewModifier {
     let enabled: Bool
 
     @ViewBuilder func body(content: Content) -> some View {
-        if enabled { content.searchable(text: $searchText, prompt: "Search History") }
+        if enabled { content.searchable(text: $searchText, prompt: "Search History (app:Safari date:today)") }
         else { content }
     }
 }
