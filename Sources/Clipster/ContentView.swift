@@ -160,7 +160,7 @@ struct ContentView: View {
         }
     }
 
-    var body: some View {
+    private var windowContent: some View {
         VStack(spacing: 0) {
             searchBarView
             mainListView
@@ -315,6 +315,10 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    private var searchObservedContent: some View {
+        windowContent
         .onAppear {
             if !isPopover {
                 timelineItems = nil
@@ -354,6 +358,10 @@ struct ContentView: View {
         .onChange(of: searchFocused) { _, focused in
             if !focused { selectedSearchTokenID = nil }
         }
+    }
+
+    var body: some View {
+        searchObservedContent
         .onChange(of: filterAppMetadata) { _, _ in
             if searchTokens.contains(where: { $0.kind == "app" }) { handleAutomaticQueryUpdate() }
         }
