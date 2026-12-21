@@ -93,3 +93,34 @@ struct SearchQuery {
         return nil
     }
 }
+
+/// A completed filter displayed as a removable search token.
+struct SearchFilterToken: Identifiable, Equatable {
+    let id = UUID()
+    let expression: String
+    var kind: String { expression.lowercased().hasPrefix("app:") ? "app" : "date" }
+}
+
+extension SearchQuery {
+    /// A filter becomes a token only after a complete value and a trailing space.
+    static func completedFilter(in input: String) -> (SearchFilterToken, Range<String.Index>)? {
+        let pattern = #"(?i)(?:^|\s)(app|date|datum):("[^"]+"|[^\s"]+)\s"#
+        let regex = try! NSRegularExpression(pattern: pattern)
+        for match in regex.matches(in: input, range: NSRange(input.startIndex..., in: input)) {
+            guard let full = Range(match.range, in: input),
+                  let key = Range(match.range(at: 1), in: input),
+                  let value = Range(match.range(at: 2), in: input) else { continue }
+            let expression = String(input[key.lowerBound..<value.upperBound])
+            let parsed = SearchQuery(expression)
+            if parsed.app != nil || parsed.dateRange != nil {
+                return (SearchFilterToken(expression: expression), full)
+            }
+        }
+        return nil
+    }
+
+    static func hasPendingFilter(in input: String) -> Bool {
+        let regex = try! NSRegularExpression(pattern: #"(?i)(?:^|\s)(?:app|date|datum):"#)
+        return regex.firstMatch(in: input, range: NSRange(input.startIndex..., in: input)) != nil
+    }
+}

@@ -14,6 +14,7 @@ struct ContentView: View {
     var isShortcutWindow = false
     @FocusState private var searchFocused: Bool
     @State private var completedSearchText = ""
+    @State private var searchTokens: [SearchFilterToken] = []
 
     @State private var isShowingClearOptions: Bool = false
     @State private var searchText: String = ""
@@ -94,11 +95,15 @@ struct ContentView: View {
     }
 
     private var hasActiveFilters: Bool {
-        !selectedSourceApps.isEmpty || pinnedOnlyFilter || useDateRangeFilter || useTextLengthFilter
+        !selectedSourceApps.isEmpty || pinnedOnlyFilter || useDateRangeFilter || useTextLengthFilter || !searchTokens.isEmpty
     }
 
     private var normalizedSearchText: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var querySignature: String {
+        searchTokens.map(\.expression).joined(separator: " ") + "|" + normalizedSearchText
     }
 
     private var shouldUseDatabaseQuery: Bool {
@@ -106,7 +111,7 @@ struct ContentView: View {
     }
 
     private var filteredItems: [ClipboardItem] {
-        let sourceItems = timelineItems ?? (shouldUseDatabaseQuery ? (isShortcutWindow && completedSearchText != normalizedSearchText ? [] : queriedItems) : baseItems)
+        let sourceItems = timelineItems ?? (shouldUseDatabaseQuery ? (isShortcutWindow && !SearchQuery.hasPendingFilter(in: searchText) && completedSearchText != querySignature ? [] : queriedItems) : baseItems)
         return sourceItems.sorted(by: Self.timelineOrder)
     }
 
@@ -173,7 +178,7 @@ struct ContentView: View {
             if isShortcutWindow { DispatchQueue.main.async { searchFocused = true } }
         }
         .onDisappear { removeOptionShortcutMonitor() }
-        .modifier(HistorySearchModifier(searchText: $searchText, enabled: !isShortcutWindow))
+        .modifier(HistorySearchModifier(searchText: $searchText, tokens: $searchTokens, enabled: !isShortcutWindow))
         .sheet(isPresented: $isShowingClearOptions) {
             ClearHistoryOptionsView(historyStore: historyStore, settingsStore: settingsStore)
                 .presentationDetents([.height(520), .large])
@@ -314,7 +319,6 @@ struct ContentView: View {
             }
         }
         .onAppear {
-            loadFilterMetadataForSheet()
             if !isPopover {
                 timelineItems = nil
                 timelineScrollTarget = nil
@@ -330,11 +334,23 @@ struct ContentView: View {
             guard !isPopover, let request else { return }
             handleTimelineNavigation(request)
         }
-        .onChange(of: searchText) { _, _ in
+        .onChange(of: searchText) { _, value in
+            if let (token, range) = SearchQuery.completedFilter(in: value) {
+                searchTokens.removeAll { $0.kind == token.kind }
+                searchTokens.append(token)
+                if token.kind == "app" && filterAppMetadata.isEmpty && !isLoadingFilterMetadata {
+                    loadFilterMetadataForSheet()
+                }
+                searchText.replaceSubrange(range, with: " ")
+                return
+            }
+            handleAutomaticQueryUpdate()
+        }
+        .onChange(of: searchTokens) { _, _ in
             handleAutomaticQueryUpdate()
         }
         .onChange(of: filterAppMetadata) { _, _ in
-            if !normalizedSearchText.isEmpty { handleAutomaticQueryUpdate() }
+            if searchTokens.contains(where: { $0.kind == "app" }) { handleAutomaticQueryUpdate() }
         }
         .onChange(of: selectedSourceApps) { _, _ in
             handleAutomaticQueryUpdate()
@@ -378,6 +394,7 @@ struct ContentView: View {
                 timelineListIdentity = UUID()
                 suspendAutomaticQuery = true
                 searchText = ""
+                searchTokens.removeAll()
                 selectedSourceApps.removeAll()
                 pinnedOnlyFilter = false
                 useDateRangeFilter = false
@@ -393,11 +410,27 @@ struct ContentView: View {
             HStack {
                 Image(systemName: "magnifyingglass")
                     .foregroundColor(.secondary)
-                TextField("Search History", text: $searchText)
-                    .focused($searchFocused)
-                    .textFieldStyle(.roundedBorder)
-                if !searchText.isEmpty {
-                    Button(action: { searchText = "" }) {
+                HStack(spacing: 4) {
+                    ForEach(searchTokens) { token in
+                        HStack(spacing: 3) {
+                            Text(token.expression).lineLimit(1)
+                            Button { searchTokens.removeAll { $0.id == token.id } } label: {
+                                Image(systemName: "xmark.circle.fill")
+                            }.buttonStyle(.plain)
+                        }
+                        .font(.caption)
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
+                    }
+                    TextField("Search History", text: $searchText)
+                        .focused($searchFocused)
+                        .textFieldStyle(.plain)
+                }
+                .padding(4)
+                .background(.background, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary))
+                if !searchText.isEmpty || !searchTokens.isEmpty {
+                    Button(action: { searchText = ""; searchTokens.removeAll() }) {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundColor(.secondary)
                     }
@@ -527,7 +560,7 @@ struct ContentView: View {
             }
             .foregroundColor(.secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if shouldUseDatabaseQuery && isRunningQuery && filteredItems.isEmpty {
+        } else if shouldUseDatabaseQuery && isRunningQuery {
             VStack(spacing: 10) {
                 ProgressView()
                 Text("Filtering ...")
@@ -535,7 +568,7 @@ struct ContentView: View {
             }
             .foregroundColor(.secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if filteredItems.isEmpty {
+        } else if filteredItems.isEmpty && !SearchQuery.hasPendingFilter(in: searchText) {
             VStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 40))
@@ -805,6 +838,12 @@ extension ContentView {
 
     private func handleAutomaticQueryUpdate() {
         guard !suspendAutomaticQuery else { return }
+        if SearchQuery.hasPendingFilter(in: searchText) {
+            queryTask?.cancel()
+            queryRequestID += 1
+            isRunningQuery = false
+            return
+        }
         runQueryIfNeeded()
     }
 
@@ -948,6 +987,7 @@ extension ContentView {
     private func resetFilters() {
         suspendAutomaticQuery = true
         selectedSourceApps.removeAll()
+        searchTokens.removeAll()
         pinnedOnlyFilter = false
         useDateRangeFilter = false
         startDateFilter = Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
@@ -983,9 +1023,9 @@ extension ContentView {
         queryTask?.cancel()
         queryRequestID += 1
         let requestID = queryRequestID
-        let rawQuery = normalizedSearchText
-        let parsed = SearchQuery(rawQuery)
-        let queryText = parsed.text
+        let rawQuery = querySignature
+        let parsed = SearchQuery(searchTokens.map(\.expression).joined(separator: " "))
+        let queryText = normalizedSearchText
         var sourceApps = selectedSourceApps
         if let app = parsed.app {
             let matches = Set(filterAppMetadata.filter { $0.localizedCaseInsensitiveContains(app) })
@@ -1016,13 +1056,6 @@ extension ContentView {
 
         isRunningQuery = true
         queryTask = Task {
-            // Wait for a pause in typing so obsolete searches never reach SQLite.
-            do {
-                try await Task.sleep(nanoseconds: 300_000_000)
-            } catch {
-                return
-            }
-            guard !Task.isCancelled, requestID == queryRequestID else { return }
             let items = await historyStore.queryHistoryForFiltersAsync(
                 searchText: queryText,
                 sourceAppNames: sourceApps,
@@ -1318,10 +1351,15 @@ struct ContentView_Previews: PreviewProvider {
 
 private struct HistorySearchModifier: ViewModifier {
     @Binding var searchText: String
+    @Binding var tokens: [SearchFilterToken]
     let enabled: Bool
 
     @ViewBuilder func body(content: Content) -> some View {
-        if enabled { content.searchable(text: $searchText, prompt: "Search History") }
+        if enabled {
+            content.searchable(text: $searchText, tokens: $tokens, prompt: "Search History") { token in
+                Text(token.expression)
+            }
+        }
         else { content }
     }
 }
