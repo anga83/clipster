@@ -27,6 +27,7 @@ struct ContentView: View {
     @State private var maxTextLengthFilter: Int = 1000
     @State private var useUnlimitedMaxTextLengthFilter: Bool = false
     @State private var isShowingAdvancedFilters: Bool = false
+    @State private var isShowingSearchDatePicker = false
     @State private var draftSelectedSourceApps: Set<String> = []
     @State private var draftAppSearchText: String = ""
     @State private var draftPinnedOnlyFilter: Bool = false
@@ -314,6 +315,7 @@ struct ContentView: View {
             }
         }
         .onAppear {
+            loadFilterMetadataForSheet()
             if !isPopover {
                 timelineItems = nil
                 timelineScrollTarget = nil
@@ -385,7 +387,8 @@ struct ContentView: View {
     
     @ViewBuilder
     private var searchBarView: some View {
-        if isPopover {
+        VStack(alignment: .leading, spacing: 6) {
+          if isPopover {
             HStack {
                 Image(systemName: "magnifyingglass")
                     .foregroundColor(.secondary)
@@ -402,8 +405,65 @@ struct ContentView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(.bar.opacity(0.3))
+          }
+            HStack {
+                Menu {
+                    Button("All Apps") { selectedSourceApps.removeAll() }
+                    Divider()
+                    ForEach(Array(Set(filterAppMetadata + sourceApps)).sorted(), id: \.self) { app in
+                        Button { toggleSourceAppFilter(app) } label: {
+                            if selectedSourceApps.contains(app) { Label(app, systemImage: "checkmark") }
+                            else { Text(app) }
+                        }
+                    }
+                } label: {
+                    Label(selectedSourceApps.isEmpty ? "App" : "App (\(selectedSourceApps.count))", systemImage: "app")
+                }
+                Menu {
+                    Button("Any Date") { useDateRangeFilter = false }
+                    Divider()
+                    Button("Today") { setSearchDateRange(daysAgo: 0) }
+                    Button("Yesterday") {
+                        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: Date()) ?? Date()
+                        startDateFilter = yesterday
+                        endDateFilter = yesterday
+                        useDateRangeFilter = true
+                    }
+                    Button("Last 7 Days") { setSearchDateRange(daysAgo: 6) }
+                    Button("Last 30 Days") { setSearchDateRange(daysAgo: 29) }
+                    Divider()
+                    Button("Custom Range…") { isShowingSearchDatePicker = true }
+                } label: {
+                    Label(useDateRangeFilter ? "Date: \(startDateFilter.formatted(date: .abbreviated, time: .omitted)) – \(endDateFilter.formatted(date: .abbreviated, time: .omitted))" : "Date", systemImage: "calendar")
+                }
+                .popover(isPresented: $isShowingSearchDatePicker) {
+                    VStack(alignment: .leading) {
+                        DatePicker("From", selection: $startDateFilter, displayedComponents: .date)
+                        DatePicker("To", selection: $endDateFilter, displayedComponents: .date)
+                        Button("Apply") {
+                            if startDateFilter > endDateFilter { swap(&startDateFilter, &endDateFilter) }
+                            useDateRangeFilter = true
+                            isShowingSearchDatePicker = false
+                        }
+                    }.padding()
+                }
+                if !selectedSourceApps.isEmpty || useDateRangeFilter {
+                    Button("Clear") { selectedSourceApps.removeAll(); useDateRangeFilter = false }
+                        .buttonStyle(.plain)
+                }
+                Spacer()
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 6)
         }
+        .background(.bar.opacity(0.3))
+    }
+
+    private func setSearchDateRange(daysAgo: Int) {
+        endDateFilter = Date()
+        startDateFilter = Calendar.current.date(byAdding: .day, value: -daysAgo, to: endDateFilter) ?? endDateFilter
+        useDateRangeFilter = true
     }
     
     @ViewBuilder
