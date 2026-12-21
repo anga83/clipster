@@ -393,7 +393,7 @@ struct ContentView: View {
             HStack {
                 Image(systemName: "magnifyingglass")
                     .foregroundColor(.secondary)
-                TextField("Search History (app:Safari date:today)", text: $searchText)
+                TextField("Search History", text: $searchText)
                     .focused($searchFocused)
                     .textFieldStyle(.roundedBorder)
                 if !searchText.isEmpty {
@@ -527,7 +527,7 @@ struct ContentView: View {
             }
             .foregroundColor(.secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if shouldUseDatabaseQuery && isRunningQuery {
+        } else if shouldUseDatabaseQuery && isRunningQuery && filteredItems.isEmpty {
             VStack(spacing: 10) {
                 ProgressView()
                 Text("Filtering ...")
@@ -1016,6 +1016,13 @@ extension ContentView {
 
         isRunningQuery = true
         queryTask = Task {
+            // Wait for a pause in typing so obsolete searches never reach SQLite.
+            do {
+                try await Task.sleep(nanoseconds: 300_000_000)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, requestID == queryRequestID else { return }
             let items = await historyStore.queryHistoryForFiltersAsync(
                 searchText: queryText,
                 sourceAppNames: sourceApps,
@@ -1314,7 +1321,7 @@ private struct HistorySearchModifier: ViewModifier {
     let enabled: Bool
 
     @ViewBuilder func body(content: Content) -> some View {
-        if enabled { content.searchable(text: $searchText, prompt: "Search History (app:Safari date:today)") }
+        if enabled { content.searchable(text: $searchText, prompt: "Search History") }
         else { content }
     }
 }
