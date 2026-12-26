@@ -45,6 +45,10 @@ The `get_latest_item` tool returns the latest item. `list_items` accepts optiona
 
 Clipster is 100 % offline and works entirely on-device: no tracking, no telemetry, no analytics, no ads — and it never contacts a server. Clipboard history is stored locally in `~/Library/Application Support/Clipster/`. It is not uploaded by Clipster. This folder contains the SQLite history database, settings and (when configured) file attachments. Copied text and files can contain sensitive information; configure the application blacklist and retention settings to match your needs.
 
+## Development
+
+On macOS 15 or later with Xcode installed, run `swift build` from the repository root to build the app and `swift test` to run the regression tests. The tests use temporary databases and files. GitHub Actions runs them on pull requests and before release builds.
+
 ## Help and feedback
 
 Please report issues or request features in the [GitHub issue tracker](https://github.com/anga83/clipster/issues).

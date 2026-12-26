@@ -340,17 +340,7 @@ struct ClearHistoryOptionsView: View {
     }
     
     private func performClearOperation() {
-        let itemsToRemove = itemsToDelete
-        print("ClearHistoryOptionsView: About to delete \(itemsToRemove.count) items")
-        print("ClearHistoryOptionsView: Time frame: \(selectedTimeFrame.displayName)")
-        print("ClearHistoryOptionsView: Selected app: \(selectedApp ?? "All apps")")
-        print("ClearHistoryOptionsView: Include pinned: \(includePinnedItems)")
-        
-        for item in itemsToRemove {
-            historyStore.removeItemAndCleanup(item, settingsStore: settingsStore)
-        }
-        
-        print("ClearHistoryOptionsView: Completed deletion operation")
+        historyStore.archiveItems(withIDs: Set(itemsToDelete.map(\.id)))
     }
 }
 

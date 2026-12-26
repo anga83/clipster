@@ -161,10 +161,9 @@ class GlobalShortcutService {
         // Add item to history store on main thread
         if let item = newItem {
             DispatchQueue.main.async {
-                self.historyStore.addItem(item)
-                
-                // Show brief notification
-                self.showCaptureNotification(sourceApp: sourceName ?? "Unknown App")
+                if self.historyStore.addItem(item) {
+                    self.showCaptureNotification(sourceApp: sourceName ?? "Unknown App")
+                }
             }
         }
     }

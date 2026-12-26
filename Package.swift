@@ -28,6 +28,7 @@ let package = Package(
                     "-Xlinker", "Sources/Clipster/Resources/Info.plist"
                 ])
             ]
-        )
+        ),
+        .testTarget(name: "ClipsterTests", dependencies: ["Clipster"])
     ]
 )

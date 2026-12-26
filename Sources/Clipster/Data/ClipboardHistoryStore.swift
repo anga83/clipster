@@ -24,6 +24,10 @@ class ClipboardHistoryStore: ObservableObject {
     @Published var items: [ClipboardItem] = []
     @Published var isInitialLoadComplete: Bool = false
     @Published var totalItemCount: Int = 0
+    let archivedClipIDs = PassthroughSubject<Set<UUID>, Never>()
+    private var pendingClipIDs: Set<UUID> = []
+    private var historyRevision = 0
+    private var loadRequestID = 0
     private let databaseManager: DatabaseManager?
     let isDemoMode: Bool
     private var cancellables = Set<AnyCancellable>()
@@ -33,6 +37,7 @@ class ClipboardHistoryStore: ObservableObject {
     private var newItemsSinceLastCountRefresh = 0
     private var isRefreshingTotalCount = false
     private var exportProgressWindowController: ExportProgressWindowController?
+    private var isApplyingImport = false
 
     private let settingsStore: SettingsStore
 
@@ -70,6 +75,9 @@ class ClipboardHistoryStore: ObservableObject {
         debugLogger.log("Loading items from database asynchronously (Sequoia compatibility)", level: .info)
 
         let limitParam = max(50, min(5000, settingsStore.recentUnpinnedInitialLoadLimit))
+        loadRequestID += 1
+        let requestID = loadRequestID
+        let revision = historyRevision
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let self = self else { return }
             // Get total count for UI while keeping list slim
@@ -88,6 +96,11 @@ class ClipboardHistoryStore: ObservableObject {
             let pinnedCount = pinned.count
             let recentCount = recentUnpinned.count
             await MainActor.run {
+                guard self.loadRequestID == requestID, !self.isApplyingImport else { return }
+                guard self.historyRevision == revision else {
+                    self.loadItemsFromDatabase()
+                    return
+                }
                 self.totalItemCount = totalConst
                 self.newItemsSinceLastCountRefresh = 0
                 self.items = mergedConst
@@ -118,12 +131,18 @@ class ClipboardHistoryStore: ObservableObject {
         isRefreshingTotalCount = true
         newItemsSinceLastCountRefresh = 0
 
+        let revision = historyRevision
         Task.detached(priority: .utility) { [weak self] in
             guard let self = self else { return }
             let latestCount = db.countAllClipboardItems()
             await MainActor.run {
-                self.totalItemCount = latestCount
                 self.isRefreshingTotalCount = false
+                guard !self.isApplyingImport else { return }
+                if self.historyRevision == revision {
+                    self.totalItemCount = latestCount
+                } else {
+                    self.refreshTotalItemCountIfNeeded(force: true)
+                }
             }
         }
     }
@@ -379,85 +398,72 @@ class ClipboardHistoryStore: ObservableObject {
     // MARK: - Public Methods
 
     /// Adds a new item to the top of the history.
-    func addItem(_ item: ClipboardItem) {
-        guard !isDemoMode, let databaseManager else { return }
+    @discardableResult
+    func addItem(_ item: ClipboardItem) -> Bool {
+        guard !isDemoMode, !isApplyingImport, let databaseManager else { return false }
         debugLogger.logFunctionEntry()
         debugLogger.log("Attempting to add item with ID: \(item.id)", level: .info)
-        debugLogger.log("Item content: \(item.content)", level: .info)
         
         // Avoid adding duplicates of the most recent item
         if let lastItem = items.first, 
+           case .text = item.content,
            lastItem.content == item.content, 
            lastItem.attachmentData == item.attachmentData,
            lastItem.formattedContent == item.formattedContent {
-            debugLogger.log("Skipping duplicate item", level: .info)
-            debugLogger.logFunctionExit()
-            return
+            return false
         }
-        
-        debugLogger.log("Item is not a duplicate, proceeding with database insert", level: .info)
-        
-        // Insert to database first
-        debugLogger.log("Calling databaseManager.insertClipboardItem", level: .info)
-        databaseManager.insertClipboardItem(item)
+
+        do {
+            try databaseManager.insertClipboardItem(item)
+        } catch {
+            debugLogger.logError(error, context: "Saving clip")
+            return false
+        }
+        historyRevision += 1
+        pendingClipIDs.insert(item.id)
         totalItemCount += 1
         newItemsSinceLastCountRefresh += 1
         refreshTotalItemCountIfNeeded()
         
         // Update local array on next runloop tick to avoid reentrancy in NSTableView delegate callbacks
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
+            guard let self, self.pendingClipIDs.remove(item.id) != nil,
+                  !self.items.contains(where: { $0.id == item.id }) else { return }
             self.items.insert(item, at: 0)
             self.debugLogger.log("Successfully added item to local array. New count: \(self.items.count)", level: .info)
         }
         
         debugLogger.logFunctionExit()
+        return true
     }
 
-    /// Removes an item and moves it to archive
-    func removeItem(withId id: UUID) {
-        guard !isDemoMode, let databaseManager else { return }
-        debugLogger.logFunctionEntry()
-        debugLogger.log("Attempting to remove item with ID: \(id)", level: .info)
-        
-        guard let index = items.firstIndex(where: { $0.id == id }) else { 
-            debugLogger.log("ERROR: Item with ID \(id) not found in items array", level: .error)
-            debugLogger.logFunctionExit()
-            return 
+    @discardableResult
+    func archiveItems(withIDs ids: Set<UUID>) -> Bool {
+        guard !isDemoMode, !isApplyingImport, let databaseManager else { return false }
+        do {
+            let count = try databaseManager.archiveItems(withIDs: ids)
+            pendingClipIDs.subtract(ids)
+            if count > 0 {
+                historyRevision += 1
+                totalItemCount = max(0, totalItemCount - count)
+            }
+            let remaining = items.filter { !ids.contains($0.id) }
+            if remaining.count != items.count { items = remaining }
+            archivedClipIDs.send(ids)
+            return true
+        } catch {
+            showHistoryError("Could Not Archive Clips", error: error)
+            return false
         }
-        
-        let item = items[index]
-        debugLogger.log("Found item to remove: content=\(item.content)", level: .info)
-        
-        // Move to archive (recently_deleted table)
-        debugLogger.log("Calling databaseManager.deleteClipboardItem", level: .info)
-        databaseManager.deleteClipboardItem(item)
-        
-        // Remove from local array - this makes it disappear from the UI
-        items.remove(at: index)
-        totalItemCount = max(0, totalItemCount - 1)
-        debugLogger.log("Successfully removed item from local array. New count: \(items.count)", level: .info)
-        
-        print("ClipboardHistoryStore: Moved item \(id) to archive")
-        debugLogger.logFunctionExit()
     }
 
-    /// Removes an item and moves it to archive (does NOT delete physical files)
-    func removeItemAndCleanup(_ item: ClipboardItem, settingsStore: SettingsStore) {
-        guard !isDemoMode else { return }
-        // Only move to archive, don't delete physical files yet
-        // Physical files should only be deleted when:
-        // 1. Item is permanently deleted from archive manually
-        // 2. Item expires based on retention period
-        removeItem(withId: item.id)
-        
-        // Note: Physical files are preserved for potential restore
-        print("ClipboardHistoryStore: Moved item \(item.id) to archive (physical files preserved)")
+    func fileData(for item: ClipboardItem) -> Data? {
+        item.getFileData(using: settingsStore) ?? databaseManager?.loadInlineAttachment(for: item.id)
     }
 
     /// Toggles pin status for an item
     func togglePin(for item: ClipboardItem) {
-        guard !isDemoMode, let databaseManager else { return }
+        guard !isDemoMode, !isApplyingImport, let databaseManager else { return }
         if let index = items.firstIndex(where: { $0.id == item.id }) {
             items[index].isPinned.toggle()
             databaseManager.updatePinnedStatus(itemId: item.id, isPinned: items[index].isPinned)
@@ -472,7 +478,7 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Pins an item
     func pinItem(withId id: UUID) {
-        guard !isDemoMode, let databaseManager else { return }
+        guard !isDemoMode, !isApplyingImport, let databaseManager else { return }
         if let index = items.firstIndex(where: { $0.id == id }) {
             items[index].isPinned = true
         }
@@ -484,7 +490,7 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Unpins an item
     func unpinItem(withId id: UUID) {
-        guard !isDemoMode, let databaseManager else { return }
+        guard !isDemoMode, !isApplyingImport, let databaseManager else { return }
         if let index = items.firstIndex(where: { $0.id == id }) {
             items[index].isPinned = false
         }
@@ -496,8 +502,11 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Clears all non-pinned items
     func clearNonPinnedItems() {
-        guard !isDemoMode, let databaseManager else { return }
-        databaseManager.clearNonPinnedItems()
+        guard !isDemoMode, !isApplyingImport, let databaseManager else { return }
+        do { try databaseManager.clearNonPinnedItems() }
+        catch { showHistoryError("Could Not Archive Clips", error: error); return }
+        historyRevision += 1
+        pendingClipIDs.removeAll()
         items.removeAll { !$0.isPinned }
         refreshTotalItemCountIfNeeded(force: true)
         print("ClipboardHistoryStore: Cleared non-pinned items")
@@ -505,8 +514,11 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Clears all items including pinned ones
     func clearAllItems() {
-        guard !isDemoMode, let databaseManager else { return }
-        databaseManager.clearAllItems()
+        guard !isDemoMode, !isApplyingImport, let databaseManager else { return }
+        do { try databaseManager.clearAllItems() }
+        catch { showHistoryError("Could Not Archive Clips", error: error); return }
+        historyRevision += 1
+        pendingClipIDs.removeAll()
         items.removeAll()
         totalItemCount = 0
         newItemsSinceLastCountRefresh = 0
@@ -515,7 +527,7 @@ class ClipboardHistoryStore: ObservableObject {
 
     /// Unpins all items
     func unpinAllItems() {
-        guard !isDemoMode, let databaseManager else { return }
+        guard !isDemoMode, !isApplyingImport, let databaseManager else { return }
         for index in items.indices {
             items[index].isPinned = false
         }
@@ -534,88 +546,56 @@ class ClipboardHistoryStore: ObservableObject {
         let items = databaseManager.loadRecentlyDeletedItems()
         debugLogger.logArchiveOperation("Successfully loaded archived items", details: "Count: \(items.count)")
         
-        for (index, item) in items.enumerated() {
-            debugLogger.log("Item \(index): ID=\(item.id), content=\(item.content)", level: .debug)
-        }
-        
         debugLogger.logFunctionExit()
         return items
     }
 
-    /// Restores an item from the archive back to active history
     func restoreFromArchive(_ itemId: UUID) {
-        guard !isDemoMode, let databaseManager else { return }
-        databaseManager.restoreFromRecentlyDeleted(itemId)
-        loadItemsFromDatabase() // Refresh the view
-        print("ClipboardHistoryStore: Restored item \(itemId) from archive")
+        guard !isDemoMode, !isApplyingImport, let databaseManager else { return }
+        do {
+            try databaseManager.restoreFromRecentlyDeleted(itemId)
+            historyRevision += 1
+            loadItemsFromDatabase()
+        } catch {
+            showHistoryError("Could Not Restore Clip", error: error)
+        }
     }
 
-    /// Permanently deletes an item from the archive
     func permanentlyDeleteFromArchive(_ itemId: UUID, settingsStore: SettingsStore) {
-        guard !isDemoMode, let databaseManager else { return }
-        guard !itemId.uuidString.isEmpty else {
-            print("ClipboardHistoryStore ERROR: Invalid UUID for permanent delete")
-            return
+        guard !isDemoMode, !isApplyingImport, let databaseManager else { return }
+        do {
+            try databaseManager.permanentlyDeleteFromArchive(itemId, settingsStore: settingsStore)
+        } catch {
+            showHistoryError("Could Not Delete Archived Clip", error: error)
         }
-        
-        // Get the item before deleting to clean up attachments
-        if let item = databaseManager.getRecentlyDeletedItem(itemId) {
-            // Clean up physical files if needed
-            if let physicalFileName = item.physicalFileName {
-                settingsStore.deletePhysicalFile(filename: physicalFileName)
-            }
-        }
-        
-        databaseManager.permanentlyDeleteFromArchive(itemId, settingsStore: settingsStore)
-        print("ClipboardHistoryStore: Permanently deleted item \(itemId)")
     }
 
-    /// Cleans up old archived items based on retention settings
     func cleanupOldArchivedItems(textRetentionDays: Int, attachmentRetentionDays: Int, settingsStore: SettingsStore) {
-        guard !isDemoMode, let databaseManager else { return }
-        // Skip cleanup for "Never" values (-1)
-        if textRetentionDays == -1 && attachmentRetentionDays == -1 {
-            print("ClipboardHistoryStore: Both retention periods set to 'Never', skipping cleanup")
-            return
+        guard !isDemoMode, !isApplyingImport, let databaseManager else { return }
+        do {
+            try databaseManager.cleanupOldArchivedItems(
+                textRetentionDays: textRetentionDays,
+                attachmentRetentionDays: attachmentRetentionDays,
+                settingsStore: settingsStore
+            )
+        } catch {
+            debugLogger.logError(error, context: "Cleaning up expired archive items")
         }
-        
-        // Get physical file names that will be deleted by the cleanup
-        let physicalFilenames = databaseManager.getPhysicalFilenamesForCleanup(
-            textRetentionDays: textRetentionDays, 
-            attachmentRetentionDays: attachmentRetentionDays
-        )
-        
-        // Delete physical files before database cleanup
-        for filename in physicalFilenames {
-            let fileURL = settingsStore.getAttachmentsDirectoryURL().appendingPathComponent(filename)
-            do {
-                if FileManager.default.fileExists(atPath: fileURL.path) {
-                    try FileManager.default.removeItem(at: fileURL)
-                    print("ClipboardHistoryStore: Deleted physical file for expired archive item: \(filename)")
-                }
-            } catch {
-                print("ClipboardHistoryStore: Failed to delete physical file \(filename): \(error)")
-            }
-        }
-        
-        // Now perform the database cleanup
-        databaseManager.cleanupOldArchivedItems(textRetentionDays: textRetentionDays, attachmentRetentionDays: attachmentRetentionDays)
-        
-        let textMsg = textRetentionDays == -1 ? "Never" : "\(textRetentionDays) days"
-        let attachmentMsg = attachmentRetentionDays == -1 ? "Never" : "\(attachmentRetentionDays) days"
-        print("ClipboardHistoryStore: Cleaned up archived items (Text: \(textMsg), Attachments: \(attachmentMsg))")
     }
-    
-    // Legacy method for backward compatibility
-    func cleanupOldArchivedItems(retentionDays: Int, settingsStore: SettingsStore) {
-        cleanupOldArchivedItems(textRetentionDays: retentionDays, attachmentRetentionDays: retentionDays, settingsStore: settingsStore)
+
+    private func showHistoryError(_ title: String, error: Error) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = error.localizedDescription
+        alert.runModal()
     }
-    
+
     // MARK: - Import/Export Methods
     
     /// Exports a full backup as ZIP (SQLite DB + settings + attachments).
     func exportHistory(settingsStore: SettingsStore) {
-        guard !isDemoMode else { return }
+        guard !isDemoMode, exportProgressWindowController == nil else { return }
         let progressWindow = ExportProgressWindowController()
         exportProgressWindowController = progressWindow
         progressWindow.update(status: "Preparing backup ...", progress: 0.01)
@@ -657,7 +637,7 @@ class ClipboardHistoryStore: ObservableObject {
     
     /// Restores a full Clipster ZIP backup or merges it into the current history.
     func importHistory(settingsStore: SettingsStore) {
-        guard !isDemoMode else { return }
+        guard !isDemoMode, exportProgressWindowController == nil else { return }
         let openPanel = NSOpenPanel()
         openPanel.allowedContentTypes = [.zip]
         openPanel.canChooseFiles = true
@@ -693,9 +673,8 @@ class ClipboardHistoryStore: ObservableObject {
     }
 
     private func chooseImportMode(for preparedImport: BackupExportService.PreparedImport) {
-        guard !isDemoMode, let databaseManager else { return }
+        guard !isDemoMode, !isApplyingImport, let databaseManager else { return }
         exportProgressWindowController?.close()
-        exportProgressWindowController = nil
         let settingsStore = self.settingsStore
 
         let mode: BackupExportService.ImportMode
@@ -715,12 +694,16 @@ class ClipboardHistoryStore: ObservableObject {
                 mode = .replace
             default:
                 try? FileManager.default.removeItem(at: preparedImport.temporaryDirectoryURL)
+                exportProgressWindowController = nil
                 return
             }
         } else {
             mode = .replace
         }
 
+        isApplyingImport = true
+        historyRevision += 1
+        pendingClipIDs.removeAll()
         NotificationCenter.default.post(name: .clipsterPauseClipboardMonitoring, object: nil)
         let progressWindow = ExportProgressWindowController(title: "Clipster Backup Import")
         progressWindow.showIndeterminate(status: mode == .replace ? "Restoring backup…" : "Merging backup…")
@@ -751,13 +734,14 @@ class ClipboardHistoryStore: ObservableObject {
                     if mode == .replace {
                         self.settingsStore.reloadFromPlist(resetToDefaultsIfMissing: true)
                     }
-                    self.loadItemsFromDatabase()
                     self.finishImportSuccessfully(mode: mode, preparedImport: preparedImport)
                 }
             } catch {
                 DispatchQueue.main.async { [weak self] in
-                    self?.finishImportWithError(error, preparedImport: preparedImport)
+                    self?.isApplyingImport = false
+                    self?.loadItemsFromDatabase()
                     NotificationCenter.default.post(name: .clipsterResumeClipboardMonitoring, object: nil)
+                    self?.finishImportWithError(error, preparedImport: preparedImport)
                 }
             }
         }
@@ -772,6 +756,8 @@ class ClipboardHistoryStore: ObservableObject {
     }
 
     private func finishImportSuccessfully(mode: BackupExportService.ImportMode, preparedImport: BackupExportService.PreparedImport) {
+        isApplyingImport = false
+        loadItemsFromDatabase()
         exportProgressWindowController?.close()
         exportProgressWindowController = nil
         try? FileManager.default.removeItem(at: preparedImport.temporaryDirectoryURL)
@@ -820,10 +806,7 @@ class ClipboardHistoryStore: ObservableObject {
         }
 
         do {
-            if FileManager.default.fileExists(atPath: destinationURL.path) {
-                try FileManager.default.removeItem(at: destinationURL)
-            }
-            try FileManager.default.copyItem(at: preparedBackup.archiveURL, to: destinationURL)
+            try backupExportService.saveArchive(from: preparedBackup.archiveURL, to: destinationURL)
         } catch {
             showExportErrorAlert(message: error.localizedDescription)
         }

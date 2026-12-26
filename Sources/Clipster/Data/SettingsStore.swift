@@ -123,6 +123,8 @@ class SettingsStore: ObservableObject {
     }
 
     private let settingsURL: URL
+    private var isUpdatingFileSizeUnit = false
+    private let usesSystemPreferences: Bool
     private let legacyUserDefaultsPrefix = "com.clipster.app"
 
     private enum Keys {
@@ -147,17 +149,22 @@ class SettingsStore: ObservableObject {
         case KB = "KB"
         case MB = "MB"
         
-        var displayName: String {
-            return self.rawValue
+        var displayName: String { rawValue }
+
+        var bytesPerUnit: Double {
+            switch self {
+            case .KB: return 1_024
+            case .MB: return 1_048_576
+            }
         }
     }
 
-    init() {
+    init(supportDirectory: URL? = nil) {
         // Create settings file URL in the same directory as history
         guard let appSupportURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             fatalError("Could not find Application Support directory.")
         }
-        let clipsterSupportURL = appSupportURL.appendingPathComponent("Clipster")
+        let clipsterSupportURL = supportDirectory ?? appSupportURL.appendingPathComponent("Clipster")
         
         // Create the directory if it doesn't exist
         if !FileManager.default.fileExists(atPath: clipsterSupportURL.path) {
@@ -165,6 +172,7 @@ class SettingsStore: ObservableObject {
         }
         
         self.settingsURL = clipsterSupportURL.appendingPathComponent("settings.plist")
+        self.usesSystemPreferences = supportDirectory == nil
         
         // Initialize with default values
         self.blacklistedAppIdentifiers = ["com.1password.1password"]
@@ -184,7 +192,7 @@ class SettingsStore: ObservableObject {
     self.recentUnpinnedInitialLoadLimit = 500 // Default initial recent load
         
         // Perform migration and load settings
-        migrateFromUserDefaults()
+        if usesSystemPreferences { migrateFromUserDefaults() }
         loadFromPlist()
     }
 
@@ -296,6 +304,7 @@ class SettingsStore: ObservableObject {
     }
     
     private func saveToPlist() {
+        guard !isUpdatingFileSizeUnit else { return }
         // Convert file type treatments to dictionary of strings
         let treatmentsDict = fileTypeTreatments.mapValues { $0.rawValue }
         
@@ -319,7 +328,7 @@ class SettingsStore: ObservableObject {
         
         do {
             let data = try PropertyListSerialization.data(fromPropertyList: settingsData, format: .xml, options: 0)
-            try data.write(to: settingsURL)
+            try data.write(to: settingsURL, options: .atomic)
         } catch {
             print("Error saving settings to plist: \(error)")
         }
@@ -327,6 +336,7 @@ class SettingsStore: ObservableObject {
 
     // MARK: - Login Item Management
     private func applyLoginItemSetting() {
+        guard usesSystemPreferences else { return }
         // Note: This uses the main app as login item via SMAppService.mainApp.
         // For hardened runtime, the app should be signed and sandboxed.
         do {
@@ -372,29 +382,24 @@ class SettingsStore: ObservableObject {
                userDefaults.object(forKey: Keys.startWithMainWindow) != nil
     }
     
-    /// Returns the file size limit in bytes
+    /// Returns the file size limit in bytes.
     func getFileSizeLimitInBytes() -> Int {
-        let sizeInBytes: Double
-        switch fileSizeUnit {
-        case .KB:
-            sizeInBytes = maxFileSize * 1024
-        case .MB:
-            sizeInBytes = maxFileSize * 1024 * 1024
-        }
-        return Int(sizeInBytes)
+        let bytes = maxFileSize * fileSizeUnit.bytesPerUnit
+        if bytes.isNaN || bytes <= 0 { return 0 }
+        if bytes >= Double(Int.max) { return Int.max }
+        return Int(bytes)
     }
-    
-    /// Converts the current file size to the specified unit
-    func convertFileSize(to newUnit: FileSizeUnit) -> Double {
-        let currentBytes = getFileSizeLimitInBytes()
-        switch newUnit {
-        case .KB:
-            return Double(currentBytes) / 1024
-        case .MB:
-            return Double(currentBytes) / (1024 * 1024)
-        }
+
+    func changeFileSizeUnit(to newUnit: FileSizeUnit) {
+        guard newUnit != fileSizeUnit else { return }
+        let convertedSize = maxFileSize * (fileSizeUnit.bytesPerUnit / newUnit.bytesPerUnit)
+        isUpdatingFileSizeUnit = true
+        maxFileSize = convertedSize
+        fileSizeUnit = newUnit
+        isUpdatingFileSizeUnit = false
+        saveToPlist()
     }
-    
+
     // MARK: - File Type Treatment Methods
     
     /// Adds or updates a file type treatment rule
@@ -425,9 +430,7 @@ class SettingsStore: ObservableObject {
     
     /// Returns the URL for the attachments directory
     func getAttachmentsDirectoryURL() -> URL {
-        let supportURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let clipsterSupportURL = supportURL.appendingPathComponent("Clipster")
-        let attachmentsURL = clipsterSupportURL.appendingPathComponent("attachments")
+        let attachmentsURL = getSupportDirectoryURL().appendingPathComponent("attachments", isDirectory: true)
         
         // Create directory if it doesn't exist
         if !FileManager.default.fileExists(atPath: attachmentsURL.path) {
@@ -453,6 +456,12 @@ class SettingsStore: ObservableObject {
         }
     }
     
+    func storedAttachmentURL(filename: String) -> URL? {
+        guard !filename.isEmpty, filename != ".", filename != "..", !filename.contains("/") else { return nil }
+        return getSupportDirectoryURL().appendingPathComponent("attachments", isDirectory: true)
+            .appendingPathComponent(filename, isDirectory: false)
+    }
+
     /// Loads file data from physical storage
     func loadFilePhysically(filename: String) -> Data? {
         let attachmentsURL = getAttachmentsDirectoryURL()
@@ -468,9 +477,7 @@ class SettingsStore: ObservableObject {
     
     /// Deletes a physically stored file
     func deletePhysicalFile(filename: String) {
-        let attachmentsURL = getAttachmentsDirectoryURL()
-        let fileURL = attachmentsURL.appendingPathComponent(filename)
-        
+        guard let fileURL = storedAttachmentURL(filename: filename) else { return }
         try? FileManager.default.removeItem(at: fileURL)
     }
 }

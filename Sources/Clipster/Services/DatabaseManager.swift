@@ -7,28 +7,32 @@ class DatabaseManager: @unchecked Sendable {
     private let dbURL: URL
     private let supportURL: URL
     private let debugLogger = DebugLogger.shared
+    private let writeLock = NSRecursiveLock()
 
     enum BackupTransferError: LocalizedError {
         case databaseUnavailable
         case sqlite(String)
         case invalidSnapshot(String)
+        case unsafeMove
 
         var errorDescription: String? {
             switch self {
             case .databaseUnavailable:
                 return "The Clipster database is not available."
             case .sqlite(let message):
-                return "SQLite backup import failed: \(message)"
+                return "SQLite operation failed: \(message)"
             case .invalidSnapshot(let message):
                 return "The backup database is invalid: \(message)"
+            case .unsafeMove:
+                return "The clips could not be moved safely. The original rows were kept."
             }
         }
     }
     
     // Database schema version for future migrations
-    private let currentSchemaVersion = 3
+    static let currentSchemaVersion = 3
     
-    init() {
+    init(supportDirectory: URL? = nil) {
         debugLogger.logFunctionEntry()
         
         // Get Application Support directory
@@ -36,7 +40,7 @@ class DatabaseManager: @unchecked Sendable {
             fatalError("Could not find Application Support directory.")
         }
         
-        self.supportURL = appSupportURL.appendingPathComponent("Clipster")
+        self.supportURL = supportDirectory ?? appSupportURL.appendingPathComponent("Clipster")
         self.dbURL = supportURL.appendingPathComponent("clipster.db")
         
         debugLogger.logDatabaseOperation("Database path", details: dbURL.path)
@@ -57,9 +61,17 @@ class DatabaseManager: @unchecked Sendable {
         
         debugLogger.logDatabaseOperation("Opening database")
         openDatabase()
-        debugLogger.logDatabaseOperation("Creating tables")
-        createTables()
-        debugLogger.logDatabaseOperation("Checking migration")
+        guard let db else { return }
+        do {
+            try Self.validateSupportedSchema(in: db)
+            try withWriteTransaction { try createTables() }
+        } catch {
+            // An older Clipster can still read compatible rows, but must not write a newer schema.
+            sqlite3_exec(db, "PRAGMA query_only = ON;", nil, nil, nil)
+            print("DatabaseManager: Opened for reading only: \(error.localizedDescription)")
+            return
+        }
+        sqlite3_exec(db, "PRAGMA journal_mode = WAL;", nil, nil, nil)
         checkAndPerformMigration()
         
         debugLogger.logFunctionExit()
@@ -77,9 +89,6 @@ class DatabaseManager: @unchecked Sendable {
             // Enable foreign keys
             sqlite3_exec(db, "PRAGMA foreign_keys = ON;", nil, nil, nil)
             
-            // Enable WAL mode for better concurrency
-            sqlite3_exec(db, "PRAGMA journal_mode = WAL;", nil, nil, nil)
-
             // Wait briefly for write locks instead of failing immediately under concurrent access.
             sqlite3_busy_timeout(db, 3000)
             
@@ -105,6 +114,8 @@ class DatabaseManager: @unchecked Sendable {
     }
 
     func createSnapshot(at destinationURL: URL) throws {
+        writeLock.lock()
+        defer { writeLock.unlock() }
         guard let db else { throw BackupTransferError.databaseUnavailable }
         try FileManager.default.createDirectory(
             at: destinationURL.deletingLastPathComponent(),
@@ -128,7 +139,9 @@ class DatabaseManager: @unchecked Sendable {
         try copyDatabase(from: db, to: destination)
     }
 
-    func replaceContents(from snapshotURL: URL) throws {
+    func replaceContents(from snapshotURL: URL, prepareSchema: Bool = true) throws {
+        writeLock.lock()
+        defer { writeLock.unlock() }
         guard let db else { throw BackupTransferError.databaseUnavailable }
         var source: OpaquePointer?
         let openResult = sqlite3_open_v2(
@@ -144,11 +157,17 @@ class DatabaseManager: @unchecked Sendable {
         }
         defer { sqlite3_close(source) }
 
+        if prepareSchema {
+            try Self.validateSupportedSchema(in: source)
+            try Self.validateClipTableColumns(in: source)
+        }
         try copyDatabase(from: source, to: db)
-        createTables()
+        if prepareSchema { try withWriteTransaction { try createTables() } }
     }
 
     func mergeContents(from snapshotURL: URL) throws {
+        writeLock.lock()
+        defer { writeLock.unlock() }
         guard let db else { throw BackupTransferError.databaseUnavailable }
         var attachStatement: OpaquePointer?
         guard sqlite3_prepare_v2(db, "ATTACH DATABASE ? AS imported_backup;", -1, &attachStatement, nil) == SQLITE_OK else {
@@ -162,10 +181,8 @@ class DatabaseManager: @unchecked Sendable {
             throw BackupTransferError.invalidSnapshot(sqliteErrorMessage(from: db))
         }
 
-        var transactionStarted = false
-        do {
-            try executeTransferSQL("BEGIN IMMEDIATE;")
-            transactionStarted = true
+        defer { try? executeTransferSQL("DETACH DATABASE imported_backup;") }
+        try withWriteTransaction {
 
             for table in ["clipboard_history", "recently_deleted"] {
                 let targetColumns = tableColumns(table, schema: "main", database: db)
@@ -178,21 +195,87 @@ class DatabaseManager: @unchecked Sendable {
                 }
 
                 let commonColumns = targetColumns.filter { sourceColumns.contains($0) }
-                guard commonColumns.contains("id"), !commonColumns.isEmpty else {
-                    throw BackupTransferError.invalidSnapshot("Table \(table) has no compatible ID column.")
+                let unsupportedColumns = Set(sourceColumns).subtracting(targetColumns).subtracting(["created_at", "updated_at"])
+                guard commonColumns.contains("id"), unsupportedColumns.isEmpty else {
+                    throw BackupTransferError.invalidSnapshot("Table \(table) has incompatible columns.")
                 }
-                let columnList = commonColumns.map(quoteIdentifier).joined(separator: ", ")
-                try executeTransferSQL(
-                    "INSERT OR IGNORE INTO main.\(table) (\(columnList)) SELECT \(columnList) FROM imported_backup.\(table);"
-                )
-            }
 
+                let columnList = commonColumns.map(quoteIdentifier).joined(separator: ", ")
+                try executeTransferSQL("""
+                    INSERT INTO main.\(table) (\(columnList))
+                    SELECT \(columnList) FROM imported_backup.\(table) AS incoming
+                    WHERE NOT EXISTS (SELECT 1 FROM main.clipboard_history WHERE id = incoming.id)
+                      AND NOT EXISTS (SELECT 1 FROM main.recently_deleted WHERE id = incoming.id);
+                    """)
+            }
+        }
+    }
+
+    func withExclusiveWrites<T>(_ operation: () throws -> T) rethrows -> T {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        return try operation()
+    }
+
+    func validateSupportedSchemaForReplacement() throws {
+        guard let db else { throw BackupTransferError.databaseUnavailable }
+        try Self.validateSupportedSchema(in: db)
+    }
+
+    static func validateSupportedSchema(in database: OpaquePointer) throws {
+        var statement: OpaquePointer?
+        let lookup = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version';"
+        guard sqlite3_prepare_v2(database, lookup, -1, &statement, nil) == SQLITE_OK else {
+            throw BackupTransferError.invalidSnapshot("Could not check the schema version.")
+        }
+        let exists = sqlite3_step(statement)
+        sqlite3_finalize(statement)
+        if exists == SQLITE_DONE { return } // Backups predating schema version tracking.
+        guard exists == SQLITE_ROW,
+              sqlite3_prepare_v2(database, "SELECT MAX(version) FROM schema_version;", -1, &statement, nil) == SQLITE_OK else {
+            throw BackupTransferError.invalidSnapshot("Could not read the schema version.")
+        }
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw BackupTransferError.invalidSnapshot("Could not read the schema version.")
+        }
+        let version = sqlite3_column_int64(statement, 0)
+        guard version <= Self.currentSchemaVersion else {
+            throw BackupTransferError.invalidSnapshot("Schema version \(version) requires a newer Clipster version.")
+        }
+    }
+
+    static func validateClipTableColumns(in database: OpaquePointer) throws {
+        // Formatted content and source window titles are optional in older backups.
+        let common = """
+            id, content_type, content_text, content_url, source_app_bundle_id, source_app_name,
+            attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename
+            """
+        let checks = [
+            ("clipboard_history", "timestamp, is_pinned"),
+            ("recently_deleted", "original_timestamp, was_pinned, deleted_timestamp, attachment_deleted, attachment_deleted_timestamp")
+        ]
+        for (table, extraColumns) in checks {
+            var statement: OpaquePointer?
+            let sql = "SELECT \(common), \(extraColumns) FROM \(table) LIMIT 0;"
+            let result = sqlite3_prepare_v2(database, sql, -1, &statement, nil)
+            sqlite3_finalize(statement)
+            guard result == SQLITE_OK else {
+                throw BackupTransferError.invalidSnapshot("Required columns are missing from \(table).")
+            }
+        }
+    }
+
+    private func withWriteTransaction<T>(_ operation: () throws -> T) throws -> T {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        try executeTransferSQL("BEGIN IMMEDIATE;")
+        do {
+            let result = try operation()
             try executeTransferSQL("COMMIT;")
-            transactionStarted = false
-            try? executeTransferSQL("DETACH DATABASE imported_backup;")
+            return result
         } catch {
-            if transactionStarted { try? executeTransferSQL("ROLLBACK;") }
-            try? executeTransferSQL("DETACH DATABASE imported_backup;")
+            try? executeTransferSQL("ROLLBACK;")
             throw error
         }
     }
@@ -203,9 +286,14 @@ class DatabaseManager: @unchecked Sendable {
         }
 
         var result: Int32
+        var lockRetries = 0
         repeat {
             result = sqlite3_backup_step(backup, 256)
-            if result == SQLITE_BUSY || result == SQLITE_LOCKED { sqlite3_sleep(25) }
+            if result == SQLITE_BUSY || result == SQLITE_LOCKED {
+                lockRetries += 1
+                if lockRetries >= 120 { break }
+                sqlite3_sleep(25)
+            }
         } while result == SQLITE_OK || result == SQLITE_BUSY || result == SQLITE_LOCKED
 
         let finishResult = sqlite3_backup_finish(backup)
@@ -262,13 +350,13 @@ class DatabaseManager: @unchecked Sendable {
     
     // MARK: - Table Creation
     
-    private func createTables() {
-        createMainHistoryTable()
-        createRecentlyDeletedTable()
-        createSchemaVersionTable()
+    private func createTables() throws {
+        try createMainHistoryTable()
+        try createRecentlyDeletedTable()
+        try createSchemaVersionTable()
     }
     
-    private func createMainHistoryTable() {
+    private func createMainHistoryTable() throws {
         let createTableSQL = """
         CREATE TABLE IF NOT EXISTS clipboard_history (
             id TEXT PRIMARY KEY,
@@ -291,20 +379,17 @@ class DatabaseManager: @unchecked Sendable {
         );
         """
         
-        executeSQL(createTableSQL, errorMessage: "Failed to create clipboard_history table")
-        ensureColumn("formatted_content", in: "clipboard_history", definition: "BLOB")
-        ensureColumn("source_window_title", in: "clipboard_history", definition: "TEXT")
+        try executeTransferSQL(createTableSQL)
+        try ensureColumn("formatted_content", in: "clipboard_history", definition: "BLOB")
+        try ensureColumn("source_window_title", in: "clipboard_history", definition: "TEXT")
         
         // Create indices for better performance
-        executeSQL("CREATE INDEX IF NOT EXISTS idx_timestamp ON clipboard_history(timestamp DESC);", 
-                  errorMessage: "Failed to create timestamp index")
-        executeSQL("CREATE INDEX IF NOT EXISTS idx_pinned ON clipboard_history(is_pinned);", 
-                  errorMessage: "Failed to create pinned index")
-        executeSQL("CREATE INDEX IF NOT EXISTS idx_source_app ON clipboard_history(source_app_name);", 
-                  errorMessage: "Failed to create source_app index")
+        try executeTransferSQL("CREATE INDEX IF NOT EXISTS idx_timestamp ON clipboard_history(timestamp DESC);")
+        try executeTransferSQL("CREATE INDEX IF NOT EXISTS idx_pinned ON clipboard_history(is_pinned);")
+        try executeTransferSQL("CREATE INDEX IF NOT EXISTS idx_source_app ON clipboard_history(source_app_name);")
     }
     
-    private func createRecentlyDeletedTable() {
+    private func createRecentlyDeletedTable() throws {
         let createTableSQL = """
         CREATE TABLE IF NOT EXISTS recently_deleted (
             id TEXT PRIMARY KEY,
@@ -328,38 +413,29 @@ class DatabaseManager: @unchecked Sendable {
         );
         """
         
-        executeSQL(createTableSQL, errorMessage: "Failed to create recently_deleted table")
-        ensureColumn("formatted_content", in: "recently_deleted", definition: "BLOB")
-        ensureColumn("source_window_title", in: "recently_deleted", definition: "TEXT")
+        try executeTransferSQL(createTableSQL)
+        try ensureColumn("formatted_content", in: "recently_deleted", definition: "BLOB")
+        try ensureColumn("source_window_title", in: "recently_deleted", definition: "TEXT")
         
         // Create indices
-        executeSQL("CREATE INDEX IF NOT EXISTS idx_deleted_timestamp ON recently_deleted(deleted_timestamp DESC);", 
-                  errorMessage: "Failed to create deleted_timestamp index")
-        executeSQL("CREATE INDEX IF NOT EXISTS idx_attachment_cleanup ON recently_deleted(attachment_deleted, attachment_deleted_timestamp);", 
-                  errorMessage: "Failed to create attachment_cleanup index")
+        try executeTransferSQL("CREATE INDEX IF NOT EXISTS idx_deleted_timestamp ON recently_deleted(deleted_timestamp DESC);")
+        try executeTransferSQL("CREATE INDEX IF NOT EXISTS idx_attachment_cleanup ON recently_deleted(attachment_deleted, attachment_deleted_timestamp);")
     }
     
-    private func createSchemaVersionTable() {
+    private func createSchemaVersionTable() throws {
         let createTableSQL = """
         CREATE TABLE IF NOT EXISTS schema_version (
             version INTEGER PRIMARY KEY
         );
         """
         
-        executeSQL(createTableSQL, errorMessage: "Failed to create schema_version table")
+        try executeTransferSQL(createTableSQL)
         
-        // Insert current version if not exists
-        let insertVersionSQL = "INSERT OR IGNORE INTO schema_version (version) VALUES (?);"
-        var statement: OpaquePointer?
-        
-        if sqlite3_prepare_v2(db, insertVersionSQL, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_int(statement, 1, Int32(currentSchemaVersion))
-            sqlite3_step(statement)
-        }
-        sqlite3_finalize(statement)
+        try executeTransferSQL("INSERT OR IGNORE INTO schema_version (version) VALUES (\(Self.currentSchemaVersion));")
     }
 
-    private func ensureColumn(_ column: String, in table: String, definition: String) {
+
+    private func ensureColumn(_ column: String, in table: String, definition: String) throws {
         var statement: OpaquePointer?
         var exists = false
         if sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &statement, nil) == SQLITE_OK {
@@ -372,7 +448,7 @@ class DatabaseManager: @unchecked Sendable {
         }
         sqlite3_finalize(statement)
         if !exists {
-            executeSQL("ALTER TABLE \(table) ADD COLUMN \(column) \(definition);", errorMessage: "Failed to add \(column) to \(table)")
+            try executeTransferSQL("ALTER TABLE \(table) ADD COLUMN \(column) \(definition);")
         }
     }
     
@@ -380,181 +456,105 @@ class DatabaseManager: @unchecked Sendable {
     
     private func checkAndPerformMigration() {
         let legacyJSONURL = supportURL.appendingPathComponent("history.json")
-        let migrationMarkerURL = supportURL.appendingPathComponent(".migration_completed")
-        
-        // Check if legacy JSON file exists and migration hasn't been completed yet
-        if FileManager.default.fileExists(atPath: legacyJSONURL.path) && 
-           !FileManager.default.fileExists(atPath: migrationMarkerURL.path) {
-            print("DatabaseManager: Found legacy JSON file, starting migration...")
-            migrateFromJSON(jsonURL: legacyJSONURL)
-            
-            // Create migration marker to prevent re-migration
-            do {
-                try Data().write(to: migrationMarkerURL)
-                print("DatabaseManager: Migration completed and marked")
-            } catch {
-                print("DatabaseManager: Failed to create migration marker: \(error)")
-            }
-        }
-    }
-    
-    private func isMainTableEmpty() -> Bool {
-        let countSQL = "SELECT COUNT(*) FROM clipboard_history;"
-        var statement: OpaquePointer?
-        var count = 0
-        
-        if sqlite3_prepare_v2(db, countSQL, -1, &statement, nil) == SQLITE_OK {
-            if sqlite3_step(statement) == SQLITE_ROW {
-                count = Int(sqlite3_column_int(statement, 0))
-            }
-        }
-        sqlite3_finalize(statement)
-        
-        return count == 0
-    }
-    
-    private func migrateFromJSON(jsonURL: URL) {
+        let markerURL = supportURL.appendingPathComponent(".migration_completed")
+        guard FileManager.default.fileExists(atPath: legacyJSONURL.path),
+              !FileManager.default.fileExists(atPath: markerURL.path) else { return }
+
         do {
-            let jsonData = try Data(contentsOf: jsonURL)
-            let decoder = JSONDecoder()
-            let legacyItems = try decoder.decode([ClipboardItem].self, from: jsonData)
-            
-            print("DatabaseManager: Migrating \(legacyItems.count) items from JSON to SQLite...")
-            
-            // Clear existing data before migration
-            let clearSQL = "DELETE FROM clipboard_history;"
-            executeSQL(clearSQL, errorMessage: "Failed to clear existing data")
-            
-            for item in legacyItems {
-                insertClipboardItem(item)
+            let legacyItems = try JSONDecoder().decode([ClipboardItem].self, from: Data(contentsOf: legacyJSONURL))
+            try withWriteTransaction {
+                for item in legacyItems {
+                    try writeClipboardItem(item, migrating: true)
+                }
             }
-            
-            // Create backup of original JSON file
-            let dateFormatter = DateFormatter()
-            dateFormatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-            let timestamp = dateFormatter.string(from: Date())
-            let backupURL = jsonURL.deletingLastPathComponent().appendingPathComponent("history_migrated_\(timestamp).json")
-            try FileManager.default.copyItem(at: jsonURL, to: backupURL)
-            
-            print("DatabaseManager: Migration completed successfully! Migrated \(legacyItems.count) items")
-            print("DatabaseManager: Original JSON backed up to \(backupURL.lastPathComponent)")
-            
+            // Keep the original JSON available for recovery, including after a retry.
+            try Data().write(to: markerURL, options: .atomic)
         } catch {
-            print("DatabaseManager: Migration failed: \(error)")
-        }
-    }
-    
-    // MARK: - CRUD Operations
-    
-    // Helper method for safe string binding with SQLITE_TRANSIENT
-    private func bindString(_ statement: OpaquePointer?, _ string: String?, at index: Int32) {
-        if let string = string {
-            let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-            sqlite3_bind_text(statement, index, string, -1, SQLITE_TRANSIENT)
-        } else {
-            sqlite3_bind_null(statement, index)
+            print("DatabaseManager: Legacy migration failed: \(error.localizedDescription)")
         }
     }
 
-    // Helper method for safe blob binding with SQLITE_TRANSIENT
-    private func bindBlob(_ statement: OpaquePointer?, _ data: Data?, at index: Int32) {
-        guard let data else {
-            sqlite3_bind_null(statement, index)
-            return
-        }
-        let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        _ = data.withUnsafeBytes { rawBufferPointer in
-            sqlite3_bind_blob(
-                statement,
-                index,
-                rawBufferPointer.bindMemory(to: UInt8.self).baseAddress,
-                Int32(data.count),
-                SQLITE_TRANSIENT
-            )
-        }
-    }
+    // MARK: - CRUD Operations
     
-    func insertClipboardItem(_ item: ClipboardItem) {
-        debugLogger.logFunctionEntry()
-        debugLogger.logDatabaseOperation("Inserting clipboard item", details: "ID: \(item.id.uuidString)")
-        
-        print("DatabaseManager: Inserting item with ID \(item.id.uuidString)")
-        
-        let insertSQL = """
-        INSERT OR REPLACE INTO clipboard_history 
-        (id, content_type, content_text, content_url, timestamp, source_app_bundle_id, source_app_name, 
-         is_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content, source_window_title)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        """
-        
-        debugLogger.logDatabaseOperation("Prepared INSERT statement", details: insertSQL)
-        
-        var statement: OpaquePointer?
-        
-        debugLogger.logDatabaseOperation("Preparing SQLite statement")
-        
-        if sqlite3_prepare_v2(db, insertSQL, -1, &statement, nil) == SQLITE_OK {
-            debugLogger.logDatabaseOperation("Statement prepared successfully, binding parameters")
-            
-            // Bind UUID as string with SQLITE_TRANSIENT to make a copy
-            let uuidString = item.id.uuidString
-            debugLogger.logDatabaseOperation("Binding UUID", details: "UUID: '\(uuidString)' (length: \(uuidString.count))")
-            bindString(statement, uuidString, at: 1)
-            
-            // Content type and data
-            switch item.content {
-            case .text(let text):
-                debugLogger.logDatabaseOperation("Binding text content", details: "Length: \(text.count)")
-                print("DatabaseManager: Inserting text content: '\(text.prefix(50))...'")
-                sqlite3_bind_int(statement, 2, 0) // text type
-                bindString(statement, text, at: 3)
-                sqlite3_bind_null(statement, 4)
-            case .fileURL(let url):
-                let urlString = url.absoluteString
-                debugLogger.logDatabaseOperation("Binding file URL", details: urlString)
-                print("DatabaseManager: Inserting file URL: \(urlString)")
-                sqlite3_bind_int(statement, 2, 1) // file URL type
-                sqlite3_bind_null(statement, 3)
-                bindString(statement, urlString, at: 4)
-            }
-            
-            sqlite3_bind_double(statement, 5, item.timestamp.timeIntervalSince1970)
-            
-            bindString(statement, item.sourceAppBundleIdentifier, at: 6)
-            bindString(statement, item.sourceAppName, at: 7)
-            
-            sqlite3_bind_int(statement, 8, item.isPinned ? 1 : 0)
-            
-            // Attachment data
-            bindBlob(statement, item.attachmentData, at: 9)
-            bindString(statement, item.attachmentFilename, at: 10)
-            bindString(statement, item.attachmentFileExtension, at: 11)
-            bindString(statement, item.attachmentUTI, at: 12)
-            bindString(statement, item.physicalFileName, at: 13)
-            bindBlob(statement, item.formattedContent, at: 14)
-            bindString(statement, item.sourceWindowTitle, at: 15)
-            
-            debugLogger.logDatabaseOperation("All parameters bound, executing statement")
-            
-            let result = sqlite3_step(statement)
-            if result == SQLITE_DONE {
-                debugLogger.logDatabaseOperation("Successfully inserted clipboard item", details: "ID: \(item.id)")
-                print("DatabaseManager: Successfully inserted clipboard item")
-            } else {
-                let error = String(cString: sqlite3_errmsg(db))
-                debugLogger.logDatabaseOperation("Failed to insert clipboard item", details: "Error: \(error)")
-                print("DatabaseManager: Failed to insert clipboard item: \(error)")
-            }
+    // Helper method for safe string binding with SQLITE_TRANSIENT
+    @discardableResult
+    private func bindString(_ statement: OpaquePointer?, _ string: String?, at index: Int32) -> Int32 {
+        if let string = string {
+            let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            return sqlite3_bind_text(statement, index, string, -1, SQLITE_TRANSIENT)
         } else {
-            let error = String(cString: sqlite3_errmsg(db))
-            debugLogger.logDatabaseOperation("Failed to prepare insert statement", details: "Error: \(error)")
-            print("DatabaseManager: Failed to prepare insert statement: \(error)")
+            return sqlite3_bind_null(statement, index)
         }
-        
-        sqlite3_finalize(statement)
-        debugLogger.logFunctionExit()
     }
-    
+
+    private func bindBlob(_ statement: OpaquePointer?, _ data: Data?, at index: Int32) -> Int32 {
+        guard let data else { return sqlite3_bind_null(statement, index) }
+        guard let size = Int32(exactly: data.count) else { return SQLITE_TOOBIG }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        if data.isEmpty {
+            var empty: UInt8 = 0
+            return withUnsafePointer(to: &empty) { sqlite3_bind_blob(statement, index, $0, 0, transient) }
+        }
+        return data.withUnsafeBytes {
+            sqlite3_bind_blob(statement, index, $0.baseAddress, size, transient)
+        }
+    }
+
+    func insertClipboardItem(_ item: ClipboardItem) throws {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        try writeClipboardItem(item, migrating: false)
+    }
+
+    private func writeClipboardItem(_ item: ClipboardItem, migrating: Bool) throws {
+        guard let db else { throw BackupTransferError.databaseUnavailable }
+        let sql = """
+            INSERT INTO clipboard_history
+            (id, content_type, content_text, content_url, timestamp, source_app_bundle_id, source_app_name,
+             is_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti,
+             physical_filename, formatted_content, source_window_title)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            """ + (migrating ? """
+             WHERE NOT EXISTS (SELECT 1 FROM recently_deleted WHERE id = ?1)
+             ON CONFLICT(id) DO NOTHING;
+            """ : ";")
+
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw BackupTransferError.sqlite(sqliteErrorMessage(from: db))
+        }
+        defer { sqlite3_finalize(statement) }
+
+        let contentType: Int32
+        let text: String?
+        let url: String?
+        switch item.content {
+        case .text(let value): contentType = 0; text = value; url = nil
+        case .fileURL(let value): contentType = 1; text = nil; url = value.absoluteString
+        }
+        let bindResults = [
+            bindString(statement, item.id.uuidString, at: 1),
+            sqlite3_bind_int(statement, 2, contentType),
+            bindString(statement, text, at: 3),
+            bindString(statement, url, at: 4),
+            sqlite3_bind_double(statement, 5, item.timestamp.timeIntervalSince1970),
+            bindString(statement, item.sourceAppBundleIdentifier, at: 6),
+            bindString(statement, item.sourceAppName, at: 7),
+            sqlite3_bind_int(statement, 8, item.isPinned ? 1 : 0),
+            bindBlob(statement, item.attachmentData, at: 9),
+            bindString(statement, item.attachmentFilename, at: 10),
+            bindString(statement, item.attachmentFileExtension, at: 11),
+            bindString(statement, item.attachmentUTI, at: 12),
+            bindString(statement, item.physicalFileName, at: 13),
+            bindBlob(statement, item.formattedContent, at: 14),
+            bindString(statement, item.sourceWindowTitle, at: 15)
+        ]
+        guard bindResults.allSatisfy({ $0 == SQLITE_OK }), sqlite3_step(statement) == SQLITE_DONE,
+              migrating || sqlite3_changes(db) == 1 else {
+            throw BackupTransferError.sqlite("Could not save clip \(item.id.uuidString).")
+        }
+    }
+
     func loadAllClipboardItems(includeBlobs: Bool = false, limit: Int? = nil, offset: Int? = nil) -> [ClipboardItem] {
         debugLogger.logFunctionEntry()
         debugLogger.logDatabaseOperation("Loading all clipboard items from database")
@@ -1008,7 +1008,7 @@ class DatabaseManager: @unchecked Sendable {
             case .text(let value):
                 bindString(statement, value, at: parameterIndex)
             case .int(let value):
-                sqlite3_bind_int(statement, parameterIndex, Int32(value))
+                sqlite3_bind_int64(statement, parameterIndex, Int64(value))
             case .double(let value):
                 sqlite3_bind_double(statement, parameterIndex, value)
             }
@@ -1034,108 +1034,68 @@ class DatabaseManager: @unchecked Sendable {
         return out
     }
     
-    func deleteClipboardItem(_ item: ClipboardItem) {
-        debugLogger.logFunctionEntry()
-        debugLogger.logDatabaseOperation("Deleting clipboard item", details: "ID: \(item.id), Content: \(item.content)")
-        
-        // Move to recently_deleted table first
-        debugLogger.logDatabaseOperation("Moving item to recently_deleted table")
-        moveToRecentlyDeleted(item)
-        
-        // Then remove from main table
-        let deleteSQL = "DELETE FROM clipboard_history WHERE id = ?;"
-        var statement: OpaquePointer?
-        
-        debugLogger.logDatabaseOperation("Preparing DELETE statement")
-        
-        if sqlite3_prepare_v2(db, deleteSQL, -1, &statement, nil) == SQLITE_OK {
-            bindString(statement, item.id.uuidString, at: 1)
-            
-            if sqlite3_step(statement) == SQLITE_DONE {
-                debugLogger.logDatabaseOperation("Successfully deleted item from main table", details: "ID: \(item.id)")
-                print("DatabaseManager: Moved item \(item.id) to recently_deleted")
-            } else {
-                let error = String(cString: sqlite3_errmsg(db))
-                debugLogger.logDatabaseOperation("Failed to delete item from main table", details: "Error: \(error)")
-                print("DatabaseManager: Failed to delete item: \(error)")
-            }
-        } else {
-            debugLogger.logDatabaseOperation("Failed to prepare DELETE statement")
-        }
-        
-        sqlite3_finalize(statement)
-        debugLogger.logFunctionExit()
+    func archiveItems(withIDs ids: Set<UUID>) throws -> Int {
+        guard !ids.isEmpty else { return 0 }
+        return try moveClipboardRows(toArchive: true, predicates: ids.map { "id = '\($0.uuidString)'" })
     }
-    
-    // MARK: - Soft Delete Operations
-    
-    private func moveToRecentlyDeleted(_ item: ClipboardItem) {
-        debugLogger.logFunctionEntry()
-        debugLogger.logDatabaseOperation("Moving item to recently_deleted", details: "ID: \(item.id)")
-        
-        let insertSQL = """
-        INSERT INTO recently_deleted 
-        (id, content_type, content_text, content_url, original_timestamp, source_app_bundle_id, source_app_name,
-         was_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content, source_window_title)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        """
-        
-        var statement: OpaquePointer?
-        
-        debugLogger.logDatabaseOperation("Preparing INSERT statement for recently_deleted")
-        
-        if sqlite3_prepare_v2(db, insertSQL, -1, &statement, nil) == SQLITE_OK {
-            bindString(statement, item.id.uuidString, at: 1)
-            
-            // Content type and data
-            switch item.content {
-            case .text(let text):
-                sqlite3_bind_int(statement, 2, 0)
-                bindString(statement, text, at: 3)
-                sqlite3_bind_null(statement, 4)
-            case .fileURL(let url):
-                sqlite3_bind_int(statement, 2, 1)
-                sqlite3_bind_null(statement, 3)
-                bindString(statement, url.absoluteString, at: 4)
+
+    private func moveClipboardRows(toArchive: Bool, predicates: [String]) throws -> Int {
+        try withWriteTransaction {
+            guard let db else { throw BackupTransferError.databaseUnavailable }
+            let source = toArchive ? "clipboard_history" : "recently_deleted"
+            let destination = toArchive ? "recently_deleted" : "clipboard_history"
+            let archiveNames = ["timestamp": "original_timestamp", "is_pinned": "was_pinned"]
+            let historyNames = ["original_timestamp": "timestamp", "was_pinned": "is_pinned"]
+            let sourceMetadata: Set<String> = toArchive
+                ? ["created_at", "updated_at"]
+                : ["deleted_timestamp", "attachment_deleted", "attachment_deleted_timestamp"]
+            let allSourceColumns = tableColumns(source, schema: "main", database: db)
+            let sourceColumns = allSourceColumns.filter { !sourceMetadata.contains($0) }
+            let destinationColumns = Set(tableColumns(destination, schema: "main", database: db))
+            let names = toArchive ? archiveNames : historyNames
+            let mappedColumns = sourceColumns.map { names[$0] ?? $0 }
+            guard sourceColumns.contains("id"), Set(mappedColumns).isSubset(of: destinationColumns) else {
+                throw BackupTransferError.unsafeMove
             }
-            
-            sqlite3_bind_double(statement, 5, item.timestamp.timeIntervalSince1970)
-            bindString(statement, item.sourceAppBundleIdentifier, at: 6)
-            bindString(statement, item.sourceAppName, at: 7)
-            
-            sqlite3_bind_int(statement, 8, item.isPinned ? 1 : 0)
-            
-            // Attachment data
-            if let attachmentData = item.attachmentData {
-                sqlite3_bind_blob(statement, 9, attachmentData.withUnsafeBytes { $0.bindMemory(to: UInt8.self).baseAddress }, Int32(attachmentData.count), nil)
-            } else {
-                sqlite3_bind_null(statement, 9)
+
+            let destinationList = mappedColumns.map(quoteIdentifier).joined(separator: ", ")
+            let sourceList = sourceColumns.map { column in
+                let identifier = quoteIdentifier(column)
+                if !toArchive, allSourceColumns.contains("attachment_deleted"),
+                   column == "attachment_data" || column == "physical_filename" {
+                    return "CASE WHEN attachment_deleted = 1 THEN NULL ELSE \(identifier) END"
+                }
+                return identifier
+            }.joined(separator: ", ")
+            var moved = 0
+            for predicate in predicates {
+                let expected = try countRows("SELECT COUNT(*) FROM \(source) WHERE \(predicate);")
+                guard expected > 0 else { continue }
+                try executeTransferSQL("""
+                    INSERT INTO \(destination) (\(destinationList))
+                    SELECT \(sourceList) FROM \(source) WHERE \(predicate);
+                    """)
+                guard sqlite3_changes(db) == expected else { throw BackupTransferError.unsafeMove }
+                try executeTransferSQL("DELETE FROM \(source) WHERE \(predicate);")
+                guard sqlite3_changes(db) == expected else { throw BackupTransferError.unsafeMove }
+                moved += Int(expected)
             }
-            
-            bindString(statement, item.attachmentFilename, at: 10)
-            bindString(statement, item.attachmentFileExtension, at: 11)
-            bindString(statement, item.attachmentUTI, at: 12)
-            bindString(statement, item.physicalFileName, at: 13)
-            bindBlob(statement, item.formattedContent, at: 14)
-            bindString(statement, item.sourceWindowTitle, at: 15)
-            
-            debugLogger.logDatabaseOperation("Executing INSERT for recently_deleted")
-            let result = sqlite3_step(statement)
-            
-            if result == SQLITE_DONE {
-                debugLogger.logDatabaseOperation("Successfully inserted item into recently_deleted", details: "ID: \(item.id)")
-            } else {
-                let error = String(cString: sqlite3_errmsg(db))
-                debugLogger.logDatabaseOperation("Failed to insert into recently_deleted", details: "Error: \(error)")
-            }
-        } else {
-            debugLogger.logDatabaseOperation("Failed to prepare INSERT statement for recently_deleted")
+            return moved
         }
-        
-        sqlite3_finalize(statement)
-        debugLogger.logFunctionExit()
     }
-    
+
+    private func countRows(_ sql: String) throws -> Int32 {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw BackupTransferError.sqlite(sqliteErrorMessage(from: db))
+        }
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw BackupTransferError.sqlite(sqliteErrorMessage(from: db))
+        }
+        return sqlite3_column_int(statement, 0)
+    }
+
     func loadRecentlyDeletedItems() -> [ClipboardItem] {
         debugLogger.logFunctionEntry()
         debugLogger.logDatabaseOperation("Starting loadRecentlyDeletedItems")
@@ -1192,55 +1152,18 @@ class DatabaseManager: @unchecked Sendable {
         return items
     }
     
-    func restoreFromRecentlyDeleted(_ itemId: UUID) {
-        // First get the item from recently_deleted
-        if let item = getRecentlyDeletedItem(itemId) {
-            // Insert back to main table
-            insertClipboardItem(item)
-            
-            // Remove from recently_deleted
-            let deleteSQL = "DELETE FROM recently_deleted WHERE id = ?;"
-            var statement: OpaquePointer?
-            
-            if sqlite3_prepare_v2(db, deleteSQL, -1, &statement, nil) == SQLITE_OK {
-                bindString(statement, itemId.uuidString, at: 1)
-                sqlite3_step(statement)
-            }
-            sqlite3_finalize(statement)
-            
-            print("DatabaseManager: Restored item \(itemId) from recently_deleted")
-        }
+    func restoreFromRecentlyDeleted(_ itemId: UUID) throws {
+        _ = try moveClipboardRows(toArchive: false, predicates: ["id = '\(itemId.uuidString)'"])
     }
-    
-    func permanentlyDeleteFromArchive(_ itemId: UUID, settingsStore: SettingsStore) {
-        // Get the item first to clean up attachments
-        if let item = getRecentlyDeletedItem(itemId) {
-            // Clean up physical files if needed
-            if let physicalFileName = item.physicalFileName {
-                settingsStore.deletePhysicalFile(filename: physicalFileName)
-            }
-        }
-        
-        let deleteSQL = "DELETE FROM recently_deleted WHERE id = ?;"
-        var statement: OpaquePointer?
-        
-        if sqlite3_prepare_v2(db, deleteSQL, -1, &statement, nil) == SQLITE_OK {
-            bindString(statement, itemId.uuidString, at: 1)
-            sqlite3_step(statement)
-        }
-        sqlite3_finalize(statement)
+
+    func permanentlyDeleteFromArchive(_ itemId: UUID, settingsStore: SettingsStore) throws {
+        try deleteArchivedRows(where: "id = '\(itemId.uuidString)'", settingsStore: settingsStore)
     }
-    
-    // MARK: - Archive Management (Public API)
-    
+
     func getArchivedItems() -> [ClipboardItem] {
-        return loadRecentlyDeletedItems()
+        loadRecentlyDeletedItems()
     }
-    
-    func restoreFromArchive(_ itemId: UUID) {
-        restoreFromRecentlyDeleted(itemId)
-    }
-    
+
     func getRecentlyDeletedItem(_ itemId: UUID) -> ClipboardItem? {
         let selectSQL = """
         SELECT id, content_type, content_text, content_url, original_timestamp, source_app_bundle_id, source_app_name,
@@ -1265,184 +1188,83 @@ class DatabaseManager: @unchecked Sendable {
         return item
     }
     
-    func getPhysicalFilenamesForCleanup(textRetentionDays: Int, attachmentRetentionDays: Int) -> [String] {
-        var filenames: [String] = []
-        
-        // Handle text cleanup if not set to "Never" (-1)
+    func cleanupOldArchivedItems(textRetentionDays: Int, attachmentRetentionDays: Int, settingsStore: SettingsStore) throws {
+        var conditions: [String] = []
         if textRetentionDays > 0 {
-            let textCutoffDate = Date().addingTimeInterval(-Double(textRetentionDays * 24 * 60 * 60))
-            
-            let selectTextSQL = """
-            SELECT physical_filename FROM recently_deleted 
-            WHERE deleted_timestamp < ? AND content_type = 0 AND physical_filename IS NOT NULL;
-            """
-            var textSelectStatement: OpaquePointer?
-            
-            if sqlite3_prepare_v2(db, selectTextSQL, -1, &textSelectStatement, nil) == SQLITE_OK {
-                sqlite3_bind_double(textSelectStatement, 1, textCutoffDate.timeIntervalSince1970)
-                
-                while sqlite3_step(textSelectStatement) == SQLITE_ROW {
-                    if let filename = sqlite3_column_text(textSelectStatement, 0) {
-                        filenames.append(String(cString: filename))
-                    }
-                }
-            }
-            sqlite3_finalize(textSelectStatement)
+            conditions.append("(content_type = 0 AND \(archiveAgeCondition(days: textRetentionDays)))")
         }
-        
-        // Handle attachment cleanup if not set to "Never" (-1)
         if attachmentRetentionDays > 0 {
-            let attachmentCutoffDate = Date().addingTimeInterval(-Double(attachmentRetentionDays * 24 * 60 * 60))
-            
-            let selectAttachmentSQL = """
-            SELECT physical_filename FROM recently_deleted 
-            WHERE deleted_timestamp < ? AND (content_type = 1 OR attachment_data IS NOT NULL) AND physical_filename IS NOT NULL;
-            """
-            var attachmentSelectStatement: OpaquePointer?
-            
-            if sqlite3_prepare_v2(db, selectAttachmentSQL, -1, &attachmentSelectStatement, nil) == SQLITE_OK {
-                sqlite3_bind_double(attachmentSelectStatement, 1, attachmentCutoffDate.timeIntervalSince1970)
-                
-                while sqlite3_step(attachmentSelectStatement) == SQLITE_ROW {
-                    if let filename = sqlite3_column_text(attachmentSelectStatement, 0) {
-                        filenames.append(String(cString: filename))
-                    }
-                }
-            }
-            sqlite3_finalize(attachmentSelectStatement)
+            conditions.append("((content_type = 1 OR attachment_data IS NOT NULL) AND \(archiveAgeCondition(days: attachmentRetentionDays)))")
         }
-        
-        return filenames
+        guard !conditions.isEmpty else { return }
+        try deleteArchivedRows(where: conditions.joined(separator: " OR "), settingsStore: settingsStore)
     }
 
-    func cleanupOldArchivedItems(textRetentionDays: Int, attachmentRetentionDays: Int) {
-        // Handle text cleanup if not set to "Never" (-1)
-        if textRetentionDays > 0 {
-            let textCutoffDate = Date().addingTimeInterval(-Double(textRetentionDays * 24 * 60 * 60))
-            
-            // First, get items to be deleted to clean up their files
-            let selectTextSQL = """
-            SELECT id, physical_filename FROM recently_deleted 
-            WHERE deleted_timestamp < ? AND content_type = 0;
+    private func archiveAgeCondition(days: Int) -> String {
+        let unixCutoff = Date().timeIntervalSince1970 - Double(days) * 86_400
+        let julianCutoff = 2_440_587.5 + unixCutoff / 86_400
+        // Current databases use Julian days. Also accept Unix timestamps from older or imported databases.
+        return """
+            ((deleted_timestamp BETWEEN 2_400_000 AND 2_600_000 AND deleted_timestamp < \(julianCutoff))
+              OR (deleted_timestamp > 2_600_000 AND deleted_timestamp < \(unixCutoff)))
             """
-            var textSelectStatement: OpaquePointer?
-            var itemsToDelete: [(UUID, String?)] = []
-            
-            if sqlite3_prepare_v2(db, selectTextSQL, -1, &textSelectStatement, nil) == SQLITE_OK {
-                sqlite3_bind_double(textSelectStatement, 1, textCutoffDate.timeIntervalSince1970)
-                
-                while sqlite3_step(textSelectStatement) == SQLITE_ROW {
-                    let idString = String(cString: sqlite3_column_text(textSelectStatement, 0))
-                    if let uuid = UUID(uuidString: idString) {
-                        let physicalFileName = sqlite3_column_text(textSelectStatement, 1) != nil ? 
-                            String(cString: sqlite3_column_text(textSelectStatement, 1)) : nil
-                        itemsToDelete.append((uuid, physicalFileName))
-                    }
-                }
+    }
+
+    private func deleteArchivedRows(where predicate: String, settingsStore: SettingsStore) throws {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        let filenames = try withWriteTransaction {
+            var statement: OpaquePointer?
+            let sql = "SELECT DISTINCT physical_filename FROM recently_deleted WHERE physical_filename IS NOT NULL AND (\(predicate));"
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                throw BackupTransferError.sqlite(sqliteErrorMessage(from: db))
             }
-            sqlite3_finalize(textSelectStatement)
-            
-            // Clean up physical files for text items
-            for (_, fileName) in itemsToDelete {
-                if let fileName = fileName {
-                    // Note: We need access to SettingsStore here to delete files
-                    // This will be handled by the calling function
-                    print("DatabaseManager: Text cleanup - would delete physical file: \(fileName)")
-                }
+            var names: [String] = []
+            var result = sqlite3_step(statement)
+            while result == SQLITE_ROW {
+                if let name = sqlite3_column_text(statement, 0) { names.append(String(cString: name)) }
+                result = sqlite3_step(statement)
             }
-            
-            // Now delete the database records
-            let deleteTextSQL = """
-            DELETE FROM recently_deleted 
-            WHERE deleted_timestamp < ? AND content_type = 0;
-            """
-            var textStatement: OpaquePointer?
-            if sqlite3_prepare_v2(db, deleteTextSQL, -1, &textStatement, nil) == SQLITE_OK {
-                sqlite3_bind_double(textStatement, 1, textCutoffDate.timeIntervalSince1970)
-                sqlite3_step(textStatement)
-            }
-            sqlite3_finalize(textStatement)
+            sqlite3_finalize(statement)
+            guard result == SQLITE_DONE else { throw BackupTransferError.sqlite(sqliteErrorMessage(from: db)) }
+            try executeTransferSQL("DELETE FROM recently_deleted WHERE \(predicate);")
+            return names
         }
-        
-        // Handle attachment cleanup if not set to "Never" (-1)
-        if attachmentRetentionDays > 0 {
-            let attachmentCutoffDate = Date().addingTimeInterval(-Double(attachmentRetentionDays * 24 * 60 * 60))
-            
-            // First, get attachment items to be deleted to clean up their files
-            let selectAttachmentSQL = """
-            SELECT id, physical_filename FROM recently_deleted 
-            WHERE deleted_timestamp < ? AND (content_type = 1 OR attachment_data IS NOT NULL);
-            """
-            var attachmentSelectStatement: OpaquePointer?
-            var attachmentsToDelete: [(UUID, String?)] = []
-            
-            if sqlite3_prepare_v2(db, selectAttachmentSQL, -1, &attachmentSelectStatement, nil) == SQLITE_OK {
-                sqlite3_bind_double(attachmentSelectStatement, 1, attachmentCutoffDate.timeIntervalSince1970)
-                
-                while sqlite3_step(attachmentSelectStatement) == SQLITE_ROW {
-                    let idString = String(cString: sqlite3_column_text(attachmentSelectStatement, 0))
-                    if let uuid = UUID(uuidString: idString) {
-                        let physicalFileName = sqlite3_column_text(attachmentSelectStatement, 1) != nil ? 
-                            String(cString: sqlite3_column_text(attachmentSelectStatement, 1)) : nil
-                        attachmentsToDelete.append((uuid, physicalFileName))
-                    }
-                }
-            }
-            sqlite3_finalize(attachmentSelectStatement)
-            
-            // Clean up physical files for attachments
-            for (_, fileName) in attachmentsToDelete {
-                if let fileName = fileName {
-                    print("DatabaseManager: Attachment cleanup - would delete physical file: \(fileName)")
-                }
-            }
-            
-            // Now delete the database records
-            let deleteAttachmentSQL = """
-            DELETE FROM recently_deleted 
-            WHERE deleted_timestamp < ? AND (content_type = 1 OR attachment_data IS NOT NULL);
-            """
-            var attachmentStatement: OpaquePointer?
-            if sqlite3_prepare_v2(db, deleteAttachmentSQL, -1, &attachmentStatement, nil) == SQLITE_OK {
-                sqlite3_bind_double(attachmentStatement, 1, attachmentCutoffDate.timeIntervalSince1970)
-                sqlite3_step(attachmentStatement)
-            }
-            sqlite3_finalize(attachmentStatement)
+
+        for filename in filenames where !physicalAttachmentIsReferenced(filename) {
+            settingsStore.deletePhysicalFile(filename: filename)
         }
     }
-    
-    // Legacy method for backward compatibility
-    func cleanupOldArchivedItems(retentionDays: Int) {
-        let cutoffDate = Date().addingTimeInterval(-Double(retentionDays * 24 * 60 * 60))
-        let deleteSQL = "DELETE FROM recently_deleted WHERE deleted_timestamp < ?;"
+
+    private func physicalAttachmentIsReferenced(_ filename: String) -> Bool {
+        let sql = """
+            SELECT 1 FROM clipboard_history WHERE physical_filename = ? COLLATE NOCASE
+            UNION ALL
+            SELECT 1 FROM recently_deleted WHERE physical_filename = ? COLLATE NOCASE
+            LIMIT 1;
+            """
         var statement: OpaquePointer?
-        
-        if sqlite3_prepare_v2(db, deleteSQL, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_double(statement, 1, cutoffDate.timeIntervalSince1970)
-            sqlite3_step(statement)
-        }
-        sqlite3_finalize(statement)
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return true }
+        defer { sqlite3_finalize(statement) }
+        guard bindString(statement, filename, at: 1) == SQLITE_OK,
+              bindString(statement, filename, at: 2) == SQLITE_OK else { return true }
+        // Keep the file if the check itself fails.
+        return sqlite3_step(statement) != SQLITE_DONE
     }
-    
-    func cleanupExpiredArchiveAttachments(olderThanDays days: Int, settingsStore: SettingsStore) {
-        // This method cleans up old archived attachments
-        let cutoffDate = Date().addingTimeInterval(-Double(days * 24 * 60 * 60))
-        
-        // Mark attachments as deleted for items older than cutoff
-        let updateSQL = """
-        UPDATE recently_deleted 
-        SET attachment_deleted = 1, attachment_deleted_timestamp = julianday('now') 
-        WHERE deleted_timestamp < ? AND attachment_deleted = 0;
-        """
-        
+
+    func loadInlineAttachment(for id: UUID) -> Data? {
         var statement: OpaquePointer?
-        if sqlite3_prepare_v2(db, updateSQL, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_double(statement, 1, cutoffDate.timeIntervalSince1970)
-            sqlite3_step(statement)
-        }
-        sqlite3_finalize(statement)
+        let sql = "SELECT attachment_data FROM clipboard_history WHERE id = ? AND attachment_data IS NOT NULL;"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(statement) }
+        guard bindString(statement, id.uuidString, at: 1) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        let size = Int(sqlite3_column_bytes(statement, 0))
+        guard size > 0 else { return Data() }
+        guard let bytes = sqlite3_column_blob(statement, 0) else { return nil }
+        return Data(bytes: bytes, count: size)
     }
-    
+
     // MARK: - Helper Methods
     
     private func executeSQL(_ sql: String, errorMessage: String) {
@@ -1496,7 +1318,6 @@ class DatabaseManager: @unchecked Sendable {
             }
             let text = String(cString: textCString)
             content = .text(text)
-            debugLogger.log("Text content: '\(text.prefix(50))...'", level: .debug)
         } else { // file URL
             guard let urlCString = sqlite3_column_text(statement, 3) else {
                 debugLogger.log("Failed to read URL content - null pointer", level: .error)
@@ -1505,12 +1326,11 @@ class DatabaseManager: @unchecked Sendable {
             }
             let urlString = String(cString: urlCString)
             guard let url = URL(string: urlString) else { 
-                debugLogger.log("Failed to parse URL: '\(urlString)'", level: .error)
+                debugLogger.log("Failed to parse clip URL", level: .error)
                 debugLogger.logFunctionExit()
                 return nil 
             }
             content = .fileURL(url)
-            debugLogger.log("File URL content: \(urlString)", level: .debug)
         }
         
         let timestamp = Date(timeIntervalSince1970: sqlite3_column_double(statement, 4))
@@ -1616,11 +1436,10 @@ class DatabaseManager: @unchecked Sendable {
         } else { // file URL
             let urlString = String(cString: sqlite3_column_text(statement, 3))
             guard let url = URL(string: urlString) else { 
-                debugLogger.logError(NSError(domain: "DatabaseManager", code: 3, userInfo: [NSLocalizedDescriptionKey: "Invalid URL string: \(urlString)"]), context: "createClipboardItemFromDeletedRow")
+                debugLogger.logError(NSError(domain: "DatabaseManager", code: 3, userInfo: [NSLocalizedDescriptionKey: "Invalid clip URL"]), context: "createClipboardItemFromDeletedRow")
                 return nil 
             }
             content = .fileURL(url)
-            debugLogger.logDatabaseOperation("Created URL content", details: "URL: \(urlString)")
         }
         
         // Read timestamp
@@ -1688,6 +1507,8 @@ class DatabaseManager: @unchecked Sendable {
     }
     
     func updatePinnedStatus(itemId: UUID, isPinned: Bool) {
+        writeLock.lock()
+        defer { writeLock.unlock() }
         // Keep this update compatible with older databases that may not have `updated_at`.
         let updateSQL = "UPDATE clipboard_history SET is_pinned = ? WHERE id = ?;"
         var statement: OpaquePointer?
@@ -1713,56 +1534,18 @@ class DatabaseManager: @unchecked Sendable {
     }
     
     func unpinAllItems() {
+        writeLock.lock()
+        defer { writeLock.unlock() }
         // Keep this update compatible with older databases that may not have `updated_at`.
         let updateSQL = "UPDATE clipboard_history SET is_pinned = 0;"
         executeSQL(updateSQL, errorMessage: "Failed to unpin all items")
     }
     
-    func clearNonPinnedItems() {
-        // Move non-pinned items to recently_deleted
-        let selectSQL = """
-        SELECT id, content_type, content_text, content_url, timestamp, source_app_bundle_id, source_app_name,
-               is_pinned, attachment_data, attachment_filename, attachment_file_extension, attachment_uti, physical_filename, formatted_content, source_window_title
-        FROM clipboard_history 
-        WHERE is_pinned = 0;
-        """
-        
-        var statement: OpaquePointer?
-        var itemsToMove: [ClipboardItem] = []
-        
-        if sqlite3_prepare_v2(db, selectSQL, -1, &statement, nil) == SQLITE_OK {
-            while sqlite3_step(statement) == SQLITE_ROW {
-                if let item = createClipboardItemFromRow(statement: statement) {
-                    itemsToMove.append(item)
-                }
-            }
-        }
-        sqlite3_finalize(statement)
-        
-        // Move items to recently_deleted
-        for item in itemsToMove {
-            moveToRecentlyDeleted(item)
-        }
-        
-        // Delete from main table
-        let deleteSQL = "DELETE FROM clipboard_history WHERE is_pinned = 0;"
-        executeSQL(deleteSQL, errorMessage: "Failed to clear non-pinned items")
-        
-        print("DatabaseManager: Moved \(itemsToMove.count) non-pinned items to archive")
+    func clearNonPinnedItems() throws {
+        _ = try moveClipboardRows(toArchive: true, predicates: ["is_pinned = 0"])
     }
-    
-    func clearAllItems() {
-        // Move all items to recently_deleted
-        let allItems = loadAllClipboardItems(includeBlobs: true)
-        
-        for item in allItems {
-            moveToRecentlyDeleted(item)
-        }
-        
-        // Clear main table
-        let deleteSQL = "DELETE FROM clipboard_history;"
-        executeSQL(deleteSQL, errorMessage: "Failed to clear all items")
-        
-        print("DatabaseManager: Moved \(allItems.count) items to archive")
+
+    func clearAllItems() throws {
+        _ = try moveClipboardRows(toArchive: true, predicates: ["1"])
     }
 }

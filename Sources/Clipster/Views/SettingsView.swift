@@ -219,7 +219,10 @@ struct SettingsView: View {
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 100)
                             
-                            Picker("Unit", selection: $settings.fileSizeUnit) {
+                            Picker("Unit", selection: Binding(
+                                get: { settings.fileSizeUnit },
+                                set: { settings.changeFileSizeUnit(to: $0) }
+                            )) {
                                 ForEach(SettingsStore.FileSizeUnit.allCases, id: \.self) { unit in
                                     Text(unit.displayName).tag(unit)
                                 }
@@ -227,9 +230,6 @@ struct SettingsView: View {
                             .pickerStyle(.segmented)
                             .labelsHidden()
                             .frame(width: 120)
-                            .onChange(of: settings.fileSizeUnit) { _, newUnit in
-                                settings.maxFileSize = settings.convertFileSize(to: newUnit)
-                            }
                         }
                         
                         infoBox(text: "Current limit: \(formatFileSize(bytes: settings.getFileSizeLimitInBytes()))")

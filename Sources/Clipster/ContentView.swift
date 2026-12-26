@@ -44,6 +44,7 @@ struct ContentView: View {
     @State private var filterNewestDate: Date?
     @State private var isLoadingFilterMetadata = false
     @State private var queriedItems: [ClipboardItem] = []
+    @State private var archivedTimelineIDs: Set<UUID> = []
     @State private var isRunningQuery = false
     @State private var queryRequestID: Int = 0
     @State private var metadataRequestID: Int = 0
@@ -407,6 +408,16 @@ struct ContentView: View {
         .onReceive(historyStore.$items) { _ in
             handleAutomaticQueryUpdate()
         }
+        .onReceive(historyStore.archivedClipIDs) { ids in
+            if timelineItems != nil {
+                archivedTimelineIDs.formUnion(ids)
+                timelineItems?.removeAll { ids.contains($0.id) }
+                if timelineItems?.isEmpty == true && !isLoadingTimelineWindow { timelineItems = nil }
+            }
+            queriedItems.removeAll { ids.contains($0.id) }
+            pruneSelectionToVisibleItems(in: filteredItems)
+            runQueryIfNeeded()
+        }
         .onDisappear {
             queryTask?.cancel()
             metadataTask?.cancel()
@@ -570,7 +581,7 @@ struct ContentView: View {
             isReadOnly: historyStore.isDemoMode,
             deleteAction: {
                 // Perform deletion without implicit list animations to avoid reentrancy
-                historyStore.removeItemAndCleanup(item, settingsStore: settingsStore)
+                historyStore.archiveItems(withIDs: [item.id])
             },
             showInTimelineAction: normalizedSearchText.isEmpty ? nil : {
                 timelineNavigation.show(itemID: item.id)
@@ -1013,10 +1024,6 @@ extension ContentView {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(filteredItems)
 
-            if FileManager.default.fileExists(atPath: destinationURL.path) {
-                try FileManager.default.removeItem(at: destinationURL)
-            }
-
             try data.write(to: destinationURL, options: .atomic)
         } catch {
             let alert = NSAlert()
@@ -1162,6 +1169,7 @@ extension ContentView {
         searchText = ""
         resetFilters()
         timelineItems = []
+        archivedTimelineIDs.removeAll()
         isLoadingTimelineWindow = true
         timelineScrollTarget = nil
         timelineListIdentity = UUID()
@@ -1174,8 +1182,9 @@ extension ContentView {
             let items = await historyStore.loadTimelineWindowAsync(around: request.itemID)
             guard !Task.isCancelled, requestID == timelineRequestID else { return }
             isLoadingTimelineWindow = false
-            timelineItems = items
-            if items.contains(where: { $0.id == request.itemID }) {
+            let visible = items.filter { !archivedTimelineIDs.contains($0.id) }
+            timelineItems = visible
+            if visible.contains(where: { $0.id == request.itemID }) {
                 timelineScrollTarget = request.itemID
             } else {
                 timelineItems = nil
@@ -1191,12 +1200,12 @@ extension ContentView {
 
         Task {
             let page = await historyStore.loadTimelinePageAsync(newerThan: cursor)
-            guard requestID == timelineRequestID else { return }
+            guard requestID == timelineRequestID, timelineItems != nil else { return }
             isLoadingNewerTimelinePage = false
             hasNewerTimelineItems = page.count == 100
             guard !page.isEmpty else { return }
             let existingIDs = Set(filteredItems.map(\.id))
-            timelineItems = (page.filter { !existingIDs.contains($0.id) } + filteredItems).sorted(by: Self.timelineOrder)
+            timelineItems = (page.filter { !existingIDs.contains($0.id) && !archivedTimelineIDs.contains($0.id) } + filteredItems).sorted(by: Self.timelineOrder)
         }
     }
 
@@ -1208,12 +1217,12 @@ extension ContentView {
 
         Task {
             let page = await historyStore.loadTimelinePageAsync(olderThan: cursor)
-            guard requestID == timelineRequestID else { return }
+            guard requestID == timelineRequestID, timelineItems != nil else { return }
             isLoadingOlderTimelinePage = false
             hasOlderTimelineItems = page.count == 100
             guard !page.isEmpty else { return }
             let existingIDs = Set(filteredItems.map(\.id))
-            timelineItems = (filteredItems + page.filter { !existingIDs.contains($0.id) }).sorted(by: Self.timelineOrder)
+            timelineItems = (filteredItems + page.filter { !existingIDs.contains($0.id) && !archivedTimelineIDs.contains($0.id) }).sorted(by: Self.timelineOrder)
         }
     }
 
@@ -1300,17 +1309,8 @@ extension ContentView {
     
     private func deleteSelectedItems() {
         guard !historyStore.isDemoMode else { return }
-        let itemsToDelete = historyStore.items.filter { selectedItems.contains($0.id) }
-        for item in itemsToDelete {
-            historyStore.removeItemAndCleanup(item, settingsStore: settingsStore)
-        }
-        selectedItems.removeAll()
-        lastSelectedItem = nil
-        
-        // Exit selection mode if no items remain
-        if historyStore.items.isEmpty {
-            isSelectionMode = false
-        }
+        guard historyStore.archiveItems(withIDs: selectedItems) else { return }
+        if filteredItems.isEmpty { isSelectionMode = false }
     }
 
     private func installOptionShortcutMonitor() {
@@ -1370,8 +1370,9 @@ extension ContentView {
                   let index = Self.optionDigitIndex(for: event.keyCode),
                   index < optionShortcutItems.count else { return event }
 
-            Self.copyItemToPasteboard(optionShortcutItems[index])
-            closePopoverIfNeeded(restorePreviousApp: true)
+            if ClipPasteboard.copy(optionShortcutItems[index], historyStore: historyStore, settingsStore: settingsStore) {
+                closePopoverIfNeeded(restorePreviousApp: true)
+            }
             return nil
         }
     }
@@ -1398,21 +1399,7 @@ extension ContentView {
         }
     }
 
-    private static func copyItemToPasteboard(_ item: ClipboardItem) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        switch item.content {
-        case .text(let string):
-            pasteboard.setString(string, forType: .string)
-        case .fileURL(let url):
-            pasteboard.writeObjects([url as NSURL])
-        }
-        NotificationCenter.default.post(
-            name: .clipsterDidWritePasteboard,
-            object: nil,
-            userInfo: ["changeCount": pasteboard.changeCount]
-        )
-    }
+
 }
 
 private struct QuickAccessBackground: NSViewRepresentable {

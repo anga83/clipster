@@ -193,20 +193,7 @@ struct ClipboardItemRowView: View {
 
     private func copyItemToClipboard() {
         guard !isReadOnly else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        switch item.content {
-        case .text(let string):
-            pasteboard.setString(string, forType: .string)
-        case .fileURL(let url):
-            pasteboard.writeObjects([url as NSURL])
-        }
-
-        NotificationCenter.default.post(
-            name: .clipsterDidWritePasteboard,
-            object: nil,
-            userInfo: ["changeCount": pasteboard.changeCount]
-        )
+        guard ClipPasteboard.copy(item, historyStore: historyStore, settingsStore: settingsStore) else { return }
         onCopy?()
     }
 
@@ -266,7 +253,7 @@ struct ClipboardItemRowView: View {
         var previewURL = url
         
         // If we have file data (physical or inline), create a temporary file for QuickLook
-        if let fileData = item.getFileData(using: settingsStore) {
+        if let fileData = historyStore.fileData(for: item) {
             let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(url.lastPathComponent)
             do {
                 try fileData.write(to: tempURL)

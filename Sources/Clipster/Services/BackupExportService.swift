@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SQLite3
 
@@ -51,7 +52,11 @@ final class BackupExportService: @unchecked Sendable {
         }
     }
 
-    private let fileManager = FileManager.default
+    private let fileManager: FileManager
+
+    init(fileManager: FileManager = .default) {
+        self.fileManager = fileManager
+    }
 
     func prepareImport(from archiveURL: URL) throws -> PreparedImport {
         let temporaryDirectoryURL = fileManager.temporaryDirectory
@@ -126,93 +131,130 @@ final class BackupExportService: @unchecked Sendable {
         attachmentsDirectoryURL: URL,
         databaseManager: DatabaseManager
     ) throws {
-        let rollbackDirectoryURL = supportDirectoryURL.deletingLastPathComponent()
-            .appendingPathComponent(".ClipsterImportRollback-\(UUID().uuidString)", isDirectory: true)
-        try fileManager.createDirectory(at: rollbackDirectoryURL, withIntermediateDirectories: true)
-        defer { try? fileManager.removeItem(at: rollbackDirectoryURL) }
-
-        let previousDatabaseURL = rollbackDirectoryURL.appendingPathComponent("clipster.db")
-
-        switch mode {
-        case .replace:
-            try databaseManager.createSnapshot(at: previousDatabaseURL)
-            let previousSettingsURL = rollbackDirectoryURL.appendingPathComponent("settings.plist")
-            let hadSettings = fileManager.fileExists(atPath: settingsFileURL.path)
-            if hadSettings { try fileManager.copyItem(at: settingsFileURL, to: previousSettingsURL) }
-
-            let previousAttachmentsURL = rollbackDirectoryURL.appendingPathComponent("attachments", isDirectory: true)
-            let hadAttachments = fileManager.fileExists(atPath: attachmentsDirectoryURL.path)
-            if hadAttachments { try fileManager.moveItem(at: attachmentsDirectoryURL, to: previousAttachmentsURL) }
-
-            do {
-                if let importedAttachmentsURL = preparedImport.attachmentsURL {
-                    try fileManager.copyItem(at: importedAttachmentsURL, to: attachmentsDirectoryURL)
-                }
-                try replaceFile(settingsFileURL, with: preparedImport.settingsURL)
-                try databaseManager.replaceContents(from: preparedImport.databaseURL)
-                let migrationMarkerURL = supportDirectoryURL.appendingPathComponent(".migration_completed")
-                if !fileManager.fileExists(atPath: migrationMarkerURL.path) {
-                    try Data().write(to: migrationMarkerURL, options: .atomic)
-                }
-            } catch {
-                let originalError = error.localizedDescription
-                var rollbackErrors: [String] = []
-                do { try databaseManager.replaceContents(from: previousDatabaseURL) }
-                catch { rollbackErrors.append("database: \(error.localizedDescription)") }
-                do { try replaceFile(settingsFileURL, with: hadSettings ? previousSettingsURL : nil) }
-                catch { rollbackErrors.append("settings: \(error.localizedDescription)") }
-                do {
-                    if fileManager.fileExists(atPath: attachmentsDirectoryURL.path) {
-                        try fileManager.removeItem(at: attachmentsDirectoryURL)
-                    }
-                    if hadAttachments {
-                        try fileManager.moveItem(at: previousAttachmentsURL, to: attachmentsDirectoryURL)
-                    }
-                } catch {
-                    rollbackErrors.append("attachments: \(error.localizedDescription)")
-                }
-
-                if rollbackErrors.isEmpty { throw error }
-                throw BackupExportError.rollbackFailure("\(originalError); \(rollbackErrors.joined(separator: "; "))")
-            }
-
-        case .merge:
-            var copiedAttachmentURLs: [URL] = []
-            let hadAttachmentsDirectory = fileManager.fileExists(atPath: attachmentsDirectoryURL.path)
-            do {
-                if let importedAttachmentsURL = preparedImport.attachmentsURL {
-                    try fileManager.createDirectory(at: attachmentsDirectoryURL, withIntermediateDirectories: true)
-                    let entries = try fileManager.contentsOfDirectory(
-                        at: importedAttachmentsURL,
-                        includingPropertiesForKeys: nil,
-                        options: [.skipsHiddenFiles]
-                    )
-                    for entry in entries {
-                        let destinationURL = attachmentsDirectoryURL.appendingPathComponent(entry.lastPathComponent)
-                        guard !fileManager.fileExists(atPath: destinationURL.path) else { continue }
-                        try fileManager.copyItem(at: entry, to: destinationURL)
-                        copiedAttachmentURLs.append(destinationURL)
-                    }
-                }
-                try databaseManager.mergeContents(from: preparedImport.databaseURL)
-            } catch {
-                for url in copiedAttachmentURLs { try? fileManager.removeItem(at: url) }
-                if !hadAttachmentsDirectory,
-                   fileManager.fileExists(atPath: attachmentsDirectoryURL.path),
-                   (try? fileManager.contentsOfDirectory(atPath: attachmentsDirectoryURL.path).isEmpty) == true {
-                    try? fileManager.removeItem(at: attachmentsDirectoryURL)
-                }
-                throw error
+        try databaseManager.withExclusiveWrites {
+            try validateDatabase(at: preparedImport.databaseURL)
+            switch mode {
+            case .replace:
+                try databaseManager.validateSupportedSchemaForReplacement()
+                try replaceBackup(preparedImport, supportDirectoryURL: supportDirectoryURL,
+                                  settingsFileURL: settingsFileURL, attachmentsDirectoryURL: attachmentsDirectoryURL,
+                                  databaseManager: databaseManager)
+            case .merge:
+                try mergeBackup(preparedImport, attachmentsDirectoryURL: attachmentsDirectoryURL, databaseManager: databaseManager)
             }
         }
     }
 
-    private func replaceFile(_ destinationURL: URL, with sourceURL: URL?) throws {
-        if fileManager.fileExists(atPath: destinationURL.path) {
-            try fileManager.removeItem(at: destinationURL)
+    private func replaceBackup(
+        _ preparedImport: PreparedImport,
+        supportDirectoryURL: URL,
+        settingsFileURL: URL,
+        attachmentsDirectoryURL: URL,
+        databaseManager: DatabaseManager
+    ) throws {
+        let rollbackDirectoryURL = supportDirectoryURL.deletingLastPathComponent()
+            .appendingPathComponent("Clipster-Recovery-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.createDirectory(at: rollbackDirectoryURL, withIntermediateDirectories: false,
+                                        attributes: [.posixPermissions: 0o700])
+        var keepRecovery = false
+        defer {
+            if !keepRecovery { try? fileManager.removeItem(at: rollbackDirectoryURL) }
         }
+
+        let previousDatabaseURL = rollbackDirectoryURL.appendingPathComponent("clipster.db")
+        let previousSettingsURL = rollbackDirectoryURL.appendingPathComponent("settings.plist")
+        let previousAttachmentsURL = rollbackDirectoryURL.appendingPathComponent("attachments", isDirectory: true)
+        let hadSettings = fileManager.fileExists(atPath: settingsFileURL.path)
+        let hadAttachments = fileManager.fileExists(atPath: attachmentsDirectoryURL.path)
+
+        try databaseManager.createSnapshot(at: previousDatabaseURL)
+        if hadSettings { try fileManager.copyItem(at: settingsFileURL, to: previousSettingsURL) }
+        if hadAttachments { try fileManager.moveItem(at: attachmentsDirectoryURL, to: previousAttachmentsURL) }
+
+        let migrationMarkerURL = supportDirectoryURL.appendingPathComponent(".migration_completed")
+        let hadMigrationMarker = fileManager.fileExists(atPath: migrationMarkerURL.path)
+        var attemptedDatabaseReplacement = false
+        do {
+            if let importedAttachmentsURL = preparedImport.attachmentsURL {
+                try fileManager.copyItem(at: importedAttachmentsURL, to: attachmentsDirectoryURL)
+            }
+            try replaceFile(settingsFileURL, with: preparedImport.settingsURL)
+            attemptedDatabaseReplacement = true
+            try databaseManager.replaceContents(from: preparedImport.databaseURL)
+            if !hadMigrationMarker {
+                try Data().write(to: migrationMarkerURL, options: .atomic)
+            }
+        } catch {
+            var rollbackErrors: [String] = []
+            if attemptedDatabaseReplacement {
+                do { try databaseManager.replaceContents(from: previousDatabaseURL, prepareSchema: false) }
+                catch { rollbackErrors.append("database: \(error.localizedDescription)") }
+            }
+            do { try replaceFile(settingsFileURL, with: hadSettings ? previousSettingsURL : nil) }
+            catch { rollbackErrors.append("settings: \(error.localizedDescription)") }
+            do {
+                if fileManager.fileExists(atPath: attachmentsDirectoryURL.path) {
+                    try fileManager.removeItem(at: attachmentsDirectoryURL)
+                }
+                if hadAttachments {
+                    // Keep the entire recovery set if any part of rollback fails.
+                    if rollbackErrors.isEmpty {
+                        try fileManager.moveItem(at: previousAttachmentsURL, to: attachmentsDirectoryURL)
+                    } else {
+                        try fileManager.copyItem(at: previousAttachmentsURL, to: attachmentsDirectoryURL)
+                    }
+                }
+            } catch {
+                rollbackErrors.append("attachments: \(error.localizedDescription)")
+            }
+
+            guard !rollbackErrors.isEmpty else { throw error }
+            keepRecovery = true
+            throw BackupExportError.rollbackFailure(
+                "\(error.localizedDescription) \(rollbackErrors.joined(separator: ", ")). Recovery files: \(rollbackDirectoryURL.path)"
+            )
+        }
+    }
+
+    private func mergeBackup(
+        _ preparedImport: PreparedImport,
+        attachmentsDirectoryURL: URL,
+        databaseManager: DatabaseManager
+    ) throws {
+        var copiedAttachmentURLs: [URL] = []
+        let hadAttachmentsDirectory = fileManager.fileExists(atPath: attachmentsDirectoryURL.path)
+        do {
+            if let importedAttachmentsURL = preparedImport.attachmentsURL {
+                try fileManager.createDirectory(at: attachmentsDirectoryURL, withIntermediateDirectories: true)
+                let entries = try fileManager.contentsOfDirectory(
+                    at: importedAttachmentsURL,
+                    includingPropertiesForKeys: nil,
+                    options: [.skipsHiddenFiles]
+                )
+                for entry in entries {
+                    let destinationURL = attachmentsDirectoryURL.appendingPathComponent(entry.lastPathComponent)
+                    guard !fileManager.fileExists(atPath: destinationURL.path) else { continue }
+                    try fileManager.copyItem(at: entry, to: destinationURL)
+                    copiedAttachmentURLs.append(destinationURL)
+                }
+            }
+            try databaseManager.mergeContents(from: preparedImport.databaseURL)
+        } catch {
+            for url in copiedAttachmentURLs { try? fileManager.removeItem(at: url) }
+            if !hadAttachmentsDirectory,
+               fileManager.fileExists(atPath: attachmentsDirectoryURL.path),
+               (try? fileManager.contentsOfDirectory(atPath: attachmentsDirectoryURL.path).isEmpty) == true {
+                try? fileManager.removeItem(at: attachmentsDirectoryURL)
+            }
+            throw error
+        }
+    }
+
+    private func replaceFile(_ destinationURL: URL, with sourceURL: URL?) throws {
         if let sourceURL {
-            try fileManager.copyItem(at: sourceURL, to: destinationURL)
+            try Data(contentsOf: sourceURL).write(to: destinationURL, options: .atomic)
+        } else if fileManager.fileExists(atPath: destinationURL.path) {
+            try fileManager.removeItem(at: destinationURL)
         }
     }
 
@@ -221,12 +263,14 @@ final class BackupExportService: @unchecked Sendable {
             throw BackupExportError.invalidArchive("clipster.db is missing.")
         }
         var database: OpaquePointer?
-        guard sqlite3_open_v2(databaseURL.path, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+        guard sqlite3_open_v2(databaseURL.path, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
+              let database else {
             let details = database.map { String(cString: sqlite3_errmsg($0)) } ?? "Could not open the database."
             sqlite3_close(database)
             throw BackupExportError.invalidArchive(details)
         }
         defer { sqlite3_close(database) }
+        try DatabaseManager.validateSupportedSchema(in: database)
 
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, "PRAGMA quick_check;", -1, &statement, nil) == SQLITE_OK else {
@@ -244,6 +288,7 @@ final class BackupExportService: @unchecked Sendable {
                 throw BackupExportError.invalidArchive("Required database table \(table) is missing.")
             }
         }
+        try DatabaseManager.validateClipTableColumns(in: database)
     }
 
     private func validateArchiveEntryPaths(at archiveURL: URL) throws {
@@ -408,6 +453,16 @@ final class BackupExportService: @unchecked Sendable {
         } catch {
             try? fileManager.removeItem(at: tempRootURL)
             throw error
+        }
+    }
+
+    func saveArchive(from source: URL, to destination: URL) throws {
+        // Stage on the destination volume so rename commits the complete ZIP in one operation.
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(".ClipsterBackup-\(UUID().uuidString)")
+        defer { try? fileManager.removeItem(at: staging) }
+        try fileManager.copyItem(at: source, to: staging)
+        guard rename(staging.path, destination.path) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSURLErrorKey: destination])
         }
     }
 

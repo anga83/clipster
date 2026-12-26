@@ -210,7 +210,6 @@ class ClipboardMonitor {
             }
 
         } else if let copiedString = maybeString, !copiedString.isEmpty {
-            print("ClipboardMonitor: Found text content: '\(copiedString.prefix(50))...'")
             
             // Check if text meets minimum length requirement
             if copiedString.count >= settingsStore.minTextLength {
