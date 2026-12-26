@@ -15,6 +15,7 @@ struct ContentView: View {
     @FocusState private var searchFocused: Bool
     @State private var searchTokens: [SearchFilterToken] = []
     @State private var selectedSearchTokenID: UUID?
+    @State private var selectedSuggestionIndex: Int?
 
     @State private var isShowingClearOptions: Bool = false
     @State private var searchText: String = ""
@@ -122,6 +123,16 @@ struct ContentView: View {
         return Array(Set(allApps)).sorted()
     }
 
+    private var searchSuggestions: [SearchQuery.Suggestion] {
+        SearchQuery.suggestions(in: searchText, appNames: historyStore.items.compactMap(\.sourceAppName))?.1 ?? []
+    }
+
+    private func acceptSuggestion(_ suggestion: SearchQuery.Suggestion) {
+        guard let (range, _) = SearchQuery.suggestions(in: searchText, appNames: historyStore.items.compactMap(\.sourceAppName)) else { return }
+        searchText.replaceSubrange(range, with: suggestion.expression + " ")
+        selectedSuggestionIndex = nil
+    }
+
     private var groupedItems: [(title: String, items: [ClipboardItem])] {
         let calendar = Calendar.current
         let now = Date()
@@ -175,7 +186,7 @@ struct ContentView: View {
             if isPopover { DispatchQueue.main.async { searchFocused = true } }
         }
         .onDisappear { removeOptionShortcutMonitor() }
-        .modifier(HistorySearchModifier(searchText: $searchText, tokens: $searchTokens, enabled: !isShortcutWindow))
+        .modifier(HistorySearchModifier(searchText: $searchText, tokens: $searchTokens, enabled: !isShortcutWindow, suggestions: isPopover ? [] : searchSuggestions, accept: acceptSuggestion))
         .sheet(isPresented: $isShowingClearOptions) {
             ClearHistoryOptionsView(historyStore: historyStore, settingsStore: settingsStore)
                 .presentationDetents([.height(520), .large])
@@ -337,6 +348,7 @@ struct ContentView: View {
         }
         .onChange(of: searchText) { _, value in
             selectedSearchTokenID = nil
+            selectedSuggestionIndex = nil
             if let (token, range) = SearchQuery.completedFilter(in: value) {
                 searchTokens.removeAll { $0.kind == token.kind }
                 searchTokens.append(token)
@@ -454,6 +466,31 @@ struct ContentView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .background(.bar.opacity(0.3))
+            .overlay(alignment: .bottomLeading) {
+                if searchFocused && !searchSuggestions.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(searchSuggestions.enumerated()), id: \.element) { index, suggestion in
+                            Button { acceptSuggestion(suggestion) } label: {
+                                Text(suggestion.label)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 10).padding(.vertical, 6)
+                                    .background(selectedSuggestionIndex == index ? Color.accentColor.opacity(0.2) : .clear)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .frame(width: 240)
+                    .padding(4)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    .shadow(radius: 5, y: 2)
+                    .padding(.leading, 32)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .offset(y: 8)
+                    .alignmentGuide(.bottom) { $0[.top] }
+                }
+            }
+            .zIndex(1)
         }
     }
 
@@ -1287,6 +1324,20 @@ extension ContentView {
             if isShortcutWindow && !MenuBarShortcutService.shared.isHistoryWindow(event.window) { return event }
             if event.type == .keyDown, searchFocused, event.window === NSApp.keyWindow {
                 let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+                if modifiers.isEmpty, !searchSuggestions.isEmpty {
+                    if event.keyCode == 125 {
+                        selectedSuggestionIndex = min((selectedSuggestionIndex ?? -1) + 1, searchSuggestions.count - 1)
+                        return nil
+                    }
+                    if event.keyCode == 126, let index = selectedSuggestionIndex {
+                        selectedSuggestionIndex = max(index - 1, 0)
+                        return nil
+                    }
+                    if (event.keyCode == 36 || event.keyCode == 76), let index = selectedSuggestionIndex, index < searchSuggestions.count {
+                        acceptSuggestion(searchSuggestions[index])
+                        return nil
+                    }
+                }
                 if event.keyCode == 51, modifiers.isEmpty, searchText.isEmpty, let last = searchTokens.last {
                     // A held key must not remove multiple filters; require two distinct presses.
                     if !event.isARepeat {
@@ -1403,11 +1454,18 @@ private struct HistorySearchModifier: ViewModifier {
     @Binding var searchText: String
     @Binding var tokens: [SearchFilterToken]
     let enabled: Bool
+    let suggestions: [SearchQuery.Suggestion]
+    let accept: (SearchQuery.Suggestion) -> Void
 
     @ViewBuilder func body(content: Content) -> some View {
         if enabled {
             content.searchable(text: $searchText, tokens: $tokens, prompt: "Search History") { token in
                 Text(token.expression)
+            }
+            .searchSuggestions {
+                ForEach(suggestions, id: \.self) { suggestion in
+                    Button(suggestion.label) { accept(suggestion) }
+                }
             }
         }
         else { content }

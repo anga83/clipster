@@ -102,6 +102,43 @@ struct SearchFilterToken: Identifiable, Equatable {
 }
 
 extension SearchQuery {
+    struct Suggestion: Hashable {
+        let label: String
+        let expression: String
+    }
+
+    /// Returns completions for the unfinished filter at the end of the search text.
+    static func suggestions(in input: String, appNames: [String]) -> (Range<String.Index>, [Suggestion])? {
+        let regex = try! NSRegularExpression(pattern: #"(?i)(?:^|\s)(app|date|datum):([^\n]*)$"#)
+        guard let match = regex.firstMatch(in: input, range: NSRange(input.startIndex..., in: input)),
+              let keyRange = Range(match.range(at: 1), in: input),
+              let valueRange = Range(match.range(at: 2), in: input) else { return nil }
+        let key = input[keyRange].lowercased()
+        let value = String(input[valueRange]).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        let candidates: [Suggestion]
+        if key == "app" {
+            let counts = appNames.reduce(into: [String: Int]()) { counts, name in
+                if !name.isEmpty { counts[name, default: 0] += 1 }
+            }
+            candidates = counts.keys.filter { value.isEmpty || $0.localizedCaseInsensitiveContains(value) }
+                .sorted { counts[$0] == counts[$1] ? $0.localizedCaseInsensitiveCompare($1) == .orderedAscending : counts[$0, default: 0] > counts[$1, default: 0] }
+                .prefix(3).map { name in
+                    Suggestion(label: name, expression: "app:\"\(name)\"")
+                }
+        } else {
+            var values = ["today", "yesterday", "last 7 days"]
+            let relative = try! NSRegularExpression(pattern: #"(?i)^(last|older than)\s+(\d+|two|three|four)(?:\s+\w*)?$"#)
+            if let relativeMatch = relative.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
+               let prefix = Range(relativeMatch.range(at: 1), in: value),
+               let number = Range(relativeMatch.range(at: 2), in: value) {
+                values = ["days", "weeks", "months"].map { "\(value[prefix]) \(value[number]) \($0)" }
+            }
+            candidates = values.filter { value.isEmpty || $0.localizedCaseInsensitiveContains(value) }
+                .map { Suggestion(label: $0, expression: "\(key):\"\($0)\"") }
+        }
+        return (keyRange.lowerBound..<input.endIndex, candidates)
+    }
+
     /// A filter becomes a token only after a complete value and a trailing space.
     static func completedFilter(in input: String) -> (SearchFilterToken, Range<String.Index>)? {
         let pattern = #"(?i)(?:^|\s)(app|date|datum):("[^"]+"|(?:letzte[nr]?|last|älter\s+als|aelter\s+als|older\s+than)\s+(?:\d+|zwei|drei|vier|two|three|four)\s+(?:tage[n]?|days?|wochen?|weeks?|monate[n]?|months?)|[^\s"]+)\s"#
