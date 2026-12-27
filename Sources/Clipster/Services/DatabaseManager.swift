@@ -1205,8 +1205,8 @@ class DatabaseManager: @unchecked Sendable {
         let julianCutoff = 2_440_587.5 + unixCutoff / 86_400
         // Current databases use Julian days. Also accept Unix timestamps from older or imported databases.
         return """
-            ((deleted_timestamp BETWEEN 2_400_000 AND 2_600_000 AND deleted_timestamp < \(julianCutoff))
-              OR (deleted_timestamp > 2_600_000 AND deleted_timestamp < \(unixCutoff)))
+            ((deleted_timestamp BETWEEN 2400000 AND 2600000 AND deleted_timestamp < \(julianCutoff))
+              OR (deleted_timestamp > 2600000 AND deleted_timestamp < \(unixCutoff)))
             """
     }
 
